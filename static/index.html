@@ -145,7 +145,6 @@ const API = "";
 const FEATURE_MAX = {Redness:100,Necrosis:100,Pus:100,Slough:100,Granulation:100,Swelling:100,Irregularity:100,Size:100};
 const FEATURE_TINT = {Redness:"#e05c5c",Necrosis:"#333",Pus:"#e0b64a",Slough:"#f1c40f",Granulation:"#e74c3c",Swelling:"#d98a4a",Irregularity:"#7aa0c0",Size:"#38c2b6"};
 
-// Helper to remove any emojis from backend text payloads
 const stripEmoji = (str) => {
   if (typeof str !== 'string') return str;
   return str.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F700}-\u{1F77F}\u{1F780}-\u{1F7FF}\u{1F800}-\u{1F8FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{2300}-\u{23FF}]/gu, '').trim();
@@ -210,24 +209,89 @@ function AuthForm({onAuth}){
         <h2>{mode==="login"?"Log in":"Create account"}</h2>
         {error && <div className="err">{error}</div>}
         <form onSubmit={submit}>
-          {mode==="register" && <input placeholder="Full name" value={form.full_name} onChange={e=>setForm({...form,full_name:e.target.value})} required/>}
-          <input type="email" placeholder="Email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})} required/>
-          <input type="password" placeholder="Password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})} required/>
-          {mode==="register" &&
-            <select value={form.role} onChange={e=>setForm({...form,role:e.target.value,doctor_id:""})}>
-              <option value="patient">Patient</option><option value="doctor">Doctor</option>
-            </select>}
-          {mode==="register" && form.role==="patient" &&
-            <select value={form.doctor_id} onChange={e=>setForm({...form,doctor_id:e.target.value})} required>
+          {mode==="register" && (
+            <input 
+              id="auth_full_name"
+              name="full_name"
+              autoComplete="name"
+              placeholder="Full name" 
+              value={form.full_name} 
+              onChange={e=>setForm({...form,full_name:e.target.value})} 
+              required
+            />
+          )}
+          <input 
+            id="auth_email"
+            name="email"
+            type="email" 
+            autoComplete="email"
+            placeholder="Email" 
+            value={form.email} 
+            onChange={e=>setForm({...form,email:e.target.value})} 
+            required
+          />
+          <input 
+            id="auth_password"
+            name="password"
+            type="password" 
+            autoComplete={mode==="login"?"current-password":"new-password"}
+            placeholder="Password" 
+            value={form.password} 
+            onChange={e=>setForm({...form,password:e.target.value})} 
+            required
+          />
+          {mode==="register" && (
+            <select 
+              id="auth_role" 
+              name="role" 
+              value={form.role} 
+              onChange={e=>setForm({...form,role:e.target.value,doctor_id:""})}
+            >
+              <option value="patient">Patient</option>
+              <option value="doctor">Doctor</option>
+            </select>
+          )}
+          {mode==="register" && form.role==="patient" && (
+            <select 
+              id="auth_doctor_id" 
+              name="doctor_id" 
+              value={form.doctor_id} 
+              onChange={e=>setForm({...form,doctor_id:e.target.value})} 
+              required
+            >
               <option value="" disabled>Choose your doctor…</option>
               {doctors.map(d=><option key={d.doctor_id} value={d.doctor_id}>Dr. {d.full_name} — {d.specialty}</option>)}
               {doctors.length===0 && <option value="" disabled>No verified doctors yet</option>}
-            </select>}
-          {mode==="register" && form.role==="doctor" &&
-            <><input placeholder="Medical license number" value={form.license_number} onChange={e=>setForm({...form,license_number:e.target.value})}/>
-            <input placeholder="State Medical Council" value={form.medical_council} onChange={e=>setForm({...form,medical_council:e.target.value})}/>
-            <div style={{marginBottom:12}}><label style={{fontSize:12,color:"var(--ink-dim)",display:"block",marginBottom:6}}>License certificate (optional)</label>
-            <input type="file" accept="image/*,.pdf" onChange={e=>setLicenseFile(e.target.files[0]||null)}/></div></>}
+            </select>
+          )}
+          {mode==="register" && form.role==="doctor" && (
+            <>
+              <input 
+                id="auth_license_number"
+                name="license_number"
+                placeholder="Medical license number" 
+                value={form.license_number} 
+                onChange={e=>setForm({...form,license_number:e.target.value})}
+              />
+              <input 
+                id="auth_medical_council"
+                name="medical_council"
+                placeholder="State Medical Council" 
+                value={form.medical_council} 
+                onChange={e=>setForm({...form,medical_council:e.target.value})}
+              />
+              <div style={{marginBottom:12}}>
+                <label htmlFor="auth_license_file" style={{fontSize:12,color:"var(--ink-dim)",display:"block",marginBottom:6}}>License certificate (optional)</label>
+                <input 
+                  id="auth_license_file" 
+                  name="license_file" 
+                  type="file" 
+                  accept="image/*,.pdf" 
+                  onChange={e=>setLicenseFile(e.target.files[0]||null)}
+                />
+              </div>
+            </>
+          )}
           <button className="primary" style={{width:"100%"}} disabled={busy}>{busy?"...":mode==="login"?"Log in":"Register"}</button>
         </form>
         <div className="switch">{mode==="login"?<>No account? <a onClick={()=>setMode("register")}>Register</a></>:<>Have an account? <a onClick={()=>setMode("login")}>Log in</a></>}</div>
@@ -350,7 +414,16 @@ function ChatPanel({fetchUrl,token,myUserLabel,otherUserId}){
         ))}
       </div>
       <div style={{display:"flex",gap:8,padding:14,borderTop:"1px solid var(--line)"}}>
-        <input placeholder="Type a message…" value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>e.key==="Enter" && send()} style={{marginBottom:0}} disabled={!otherUserId}/>
+        <input 
+          id="chat_message_input"
+          name="chat_message"
+          placeholder="Type a message…" 
+          value={text} 
+          onChange={e=>setText(e.target.value)} 
+          onKeyDown={e=>e.key==="Enter" && send()} 
+          style={{marginBottom:0}} 
+          disabled={!otherUserId}
+        />
         <button className="primary" onClick={send} disabled={!otherUserId}>Send</button>
       </div>
       {error && <div style={{padding:"0 14px 10px"}}><div className="err">{error}</div></div>}
@@ -394,8 +467,8 @@ function ProgressionPanel({token, history}){
       <div style={{marginBottom:30}}>
          <div className="card" style={{padding:20, display:'flex', gap:15, alignItems:'center', flexWrap:'wrap'}}>
              <div style={{display:'flex', flexDirection:'column', flex:1}}>
-               <label className="eyebrow">{phase === "phase1" ? "Target Simulation Visit" : "OLD Visit"}</label>
-               <select value={oldId} onChange={e=>setOldId(e.target.value)} style={{marginBottom:0}}>
+               <label htmlFor="prog_old_visit" className="eyebrow">{phase === "phase1" ? "Target Simulation Visit" : "OLD Visit"}</label>
+               <select id="prog_old_visit" name="old_visit_id" value={oldId} onChange={e=>setOldId(e.target.value)} style={{marginBottom:0}}>
                   <option value="">Select visit...</option>
                   {history.map(v=><option key={v.visit_id} value={v.visit_id}>Visit #{v.visit_id} ({v.created_at.split("T")[0]})</option>)}
                </select>
@@ -403,16 +476,16 @@ function ProgressionPanel({token, history}){
              {phase === "phase2" && <span style={{marginTop:20, fontWeight:'bold', color:'var(--ink-dim)'}}>VS</span>}
              {phase === "phase2" && (
                <div style={{display:'flex', flexDirection:'column', flex:1}}>
-                 <label className="eyebrow">NEW Visit</label>
-                 <select value={newId} onChange={e=>setNewId(e.target.value)} style={{marginBottom:0}}>
+                 <label htmlFor="prog_new_visit" className="eyebrow">NEW Visit</label>
+                 <select id="prog_new_visit" name="new_visit_id" value={newId} onChange={e=>setNewId(e.target.value)} style={{marginBottom:0}}>
                     <option value="">Select newer visit...</option>
                     {history.map(v=><option key={v.visit_id} value={v.visit_id}>Visit #{v.visit_id} ({v.created_at.split("T")[0]})</option>)}
                  </select>
                </div>
              )}
              <div style={{display:'flex', flexDirection:'column', width:120}}>
-               <label className="eyebrow">Model Type</label>
-               <select value={phase} onChange={e=>{setPhase(e.target.value); setData(null);}} style={{marginBottom:0}}>
+               <label htmlFor="prog_model_phase" className="eyebrow">Model Type</label>
+               <select id="prog_model_phase" name="model_phase" value={phase} onChange={e=>{setPhase(e.target.value); setData(null);}} style={{marginBottom:0}}>
                    <option value="phase1">Simulation Model</option>
                    <option value="phase2">Comparison Model</option>
                </select>
@@ -426,9 +499,8 @@ function ProgressionPanel({token, history}){
          {data && data.phase === "phase1" && (
              <div id="prog-report" className="card reveal-in" style={{padding:20, marginTop:20}}>
                  <div style={{display:'flex',justifyContent:'space-between',marginBottom:20, alignItems:'center'}}>
-                    <h2 style={{margin:0}}>30-Day Progression Simulation(Heuristic-based)</h2>
+                    <h2 style={{margin:0}}>30-Day Progression Simulation (Heuristic-based)</h2>
                  </div>
-
                  <div style={{
                     background: data.clinical_decision.color === "#c0392b" ? "#2a1010" : "var(--panel2)",
                     border: `1px solid ${data.clinical_decision.color}`,
@@ -462,7 +534,6 @@ function ProgressionPanel({token, history}){
                        <div className="warn" style={{marginTop:12}}>Warning: {stripEmoji(data.infection.override)}</div>
                     )}
                  </div>
-
                  <div style={{marginBottom:32}}>
                      <div className="eyebrow" style={{fontSize:12, color:"#27ae60", marginBottom:12}}>
                         WITH TREATMENT — Healing Progression Timeline (Erosion)
@@ -484,7 +555,6 @@ function ProgressionPanel({token, history}){
                          ))}
                      </div>
                  </div>
-
                  <div style={{marginBottom:24}}>
                      <div className="eyebrow" style={{fontSize:12, color:"#c0392b", marginBottom:12}}>
                         WITHOUT TREATMENT — Deterioration Progression Timeline (Dilation)
@@ -506,7 +576,6 @@ function ProgressionPanel({token, history}){
                          ))}
                      </div>
                  </div>
-
                  <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:16, marginTop:8}}>
                    {data.healing_alert && data.healing_timeline?.length > 0 && (
                      <div className="card" style={{background:'var(--panel2)', border:'1px solid #27ae60', padding:18, borderRadius:10}}>
@@ -545,7 +614,6 @@ function ProgressionPanel({token, history}){
                        </div>
                      </div>
                    )}
-
                    {data.worsening_alert && data.worsening_timeline?.length > 0 && (
                      <div className="card" style={{background:'var(--panel2)', border:'1px solid #c0392b', padding:18, borderRadius:10}}>
                        <div className="eyebrow" style={{color:'#e74c3c', marginBottom:8}}>WORSENING ALERT</div>
@@ -600,7 +668,6 @@ function ProgressionPanel({token, history}){
                         )}
                     </div>
                  </div>
-
                  <div style={{background:data.verdict.status.includes("DETERIORATING")?"#2a1010":"#0f2a15", border:`1px solid ${data.verdict.color}`, padding:18, borderRadius:8, marginBottom:20}}>
                     <h3 style={{margin:0, color:data.verdict.color}}>{stripEmoji(data.verdict.status)}</h3>
                     <p style={{margin:"8px 0 0", color:"var(--ink)"}}>{stripEmoji(data.verdict.action)}</p>
@@ -730,6 +797,7 @@ function PatientView({token,name,logout}){
       else if(data.phase2) setPastView("p2_overlay");
       setActiveTab("scan");
       window.location.hash = 'visit-' + id;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }catch(e){
       setPastError(e.message);
     }finally{
@@ -797,9 +865,9 @@ function PatientView({token,name,logout}){
               </div>
               <div className="canvas">
                 {!currentPreview && !currentResult && (
-                  <div className="drop" onClick={()=>document.getElementById("fileInp").click()}>
+                  <div className="drop" onClick={()=>document.getElementById("patient_file_input").click()}>
                     <h3>Upload a wound photo</h3><p>Click to browse · JPG or PNG</p>
-                    <input id="fileInp" type="file" accept="image/*" hidden onChange={e=>e.target.files[0] && pickFile(e.target.files[0])}/>
+                    <input id="patient_file_input" name="wound_image" type="file" accept="image/*" hidden onChange={e=>e.target.files[0] && pickFile(e.target.files[0])}/>
                   </div>
                 )}
                 {shown && <img src={shown} alt={activeView}/>}
@@ -807,11 +875,11 @@ function PatientView({token,name,logout}){
               {currentPreview && !currentResult && !loading && (
                 <div style={{padding:"14px 18px",borderTop:"1px solid var(--line)"}}>
                   <div style={{display:'flex', gap:20, marginBottom:15}}>
-                     <label className="check"><input type="checkbox" checked={phases.p1} onChange={e=>setPhases({...phases,p1:e.target.checked})}/> Phase 1 (Heuristic-based)</label>
-                     <label className="check"><input type="checkbox" checked={phases.p2} onChange={e=>setPhases({...phases,p2:e.target.checked})}/> Phase 2 (ML Pipeline)</label>
+                     <label className="check"><input id="check_p1" name="phase_p1" type="checkbox" checked={phases.p1} onChange={e=>setPhases({...phases,p1:e.target.checked})}/> Phase 1 (Heuristic-based)</label>
+                     <label className="check"><input id="check_p2" name="phase_p2" type="checkbox" checked={phases.p2} onChange={e=>setPhases({...phases,p2:e.target.checked})}/> Phase 2 (ML Pipeline)</label>
                   </div>
                   <div className="eyebrow">Tell your doctor anything relevant (optional)</div>
-                  <textarea placeholder="e.g. it hurts near the edge..." value={patientNote} onChange={e=>setPatientNote(e.target.value)} style={{minHeight:60,marginBottom:10}}/>
+                  <textarea id="patient_note_input" name="patient_note" placeholder="e.g. it hurts near the edge..." value={patientNote} onChange={e=>setPatientNote(e.target.value)} style={{minHeight:60,marginBottom:10}}/>
                   <div style={{display:'flex', gap:10}}>
                     <button className="primary" onClick={submitUpload} disabled={!phases.p1 && !phases.p2}>Analyze photo</button>
                     <button className="ghost" onClick={()=>{setPreview(null);setResult(null);setPendingFile(null);setPatientNote("");}}>Cancel</button>
@@ -847,7 +915,7 @@ function PatientView({token,name,logout}){
           </div>
         ) : (
           <div>
-            <select value={newDoctorId} onChange={e=>setNewDoctorId(e.target.value)}>
+            <select id="new_doctor_select" name="new_doctor_id" value={newDoctorId} onChange={e=>setNewDoctorId(e.target.value)}>
               <option value="" disabled>Choose a new doctor…</option>
               {doctorList.map(d=><option key={d.doctor_id} value={d.doctor_id}>Dr. {d.full_name} — {d.specialty}</option>)}
             </select>
@@ -884,14 +952,15 @@ function PatientView({token,name,logout}){
 
 function DoctorView({token,name,isVerified,logout}){
   useEffect(()=>{ document.body.classList.add("doctor-scope"); return ()=> document.body.classList.remove("doctor-scope"); },[]);
-  const [visitId,setVisitId] = useState("");
-  const [visit,setVisit] = useState(null);
-  const [notes,setNotes] = useState("");
-  const [confirmed,setConfirmed] = useState(true);
-  const [error,setError] = useState(null);
-  const [msg,setMsg] = useState(null);
-  const [view,setView] = useState("original");
-  const [patients,setPatients] = useState([]);
+  
+  const [lookupId, setLookupId] = useState("");
+  const [pastVisit, setPastVisit] = useState(null);
+  const [pastView, setPastView] = useState("p1_overlay");
+  const [pastError, setPastError] = useState(null);
+  const [notes, setNotes] = useState("");
+  const [confirmed, setConfirmed] = useState(true);
+  const [msg, setMsg] = useState(null);
+  const [patients, setPatients] = useState([]);
   const [activeTab, setActiveTab] = useState("review");
   const [selectedPatientId, setSelectedPatientId] = useState(null);
   const [loadingVisitId, setLoadingVisitId] = useState(null);
@@ -909,38 +978,53 @@ function DoctorView({token,name,isVerified,logout}){
 
   useEffect(()=>{ loadPatients(); },[loadPatients]);
 
-  const load = useCallback(async(id)=>{
-    const useId = id || visitId;
-    if(!useId) return;
-    setError(null); setMsg(null); setVisit(null); setVisitId(useId);
-    setLoadingVisitId(Number(useId));
+  const openPast = useCallback(async(id)=>{
+    if(!id) return;
+    setPastError(null);
+    setMsg(null);
+    setPastVisit(null);
+    setPastView("p1_overlay");
+    setLoadingVisitId(Number(id));
     try{
-      const res = await fetch(API+`/visits/${useId}`,{headers:{Authorization:"Bearer "+token}});
+      const res = await fetch(API+`/visits/${id}`,{headers:{Authorization:"Bearer "+token}});
       const data = await res.json();
-      if(!res.ok) throw new Error(data.detail||"Not found");
-      setVisit(data); setNotes(data.doctor_notes||"");
+      if(!res.ok) throw new Error(data.detail||"Could not load that visit");
+      setPastVisit(data);
+      setLookupId(String(data.visit_id));
+      setNotes(data.doctor_notes||"");
+      setConfirmed(data.mask_confirmed !== false);
       if(data.patient_id) setSelectedPatientId(data.patient_id);
-      if(data.phase1) setView("p1_overlay"); else if(data.phase2) setView("p2_overlay");
+      if(data.phase1) setPastView("p1_overlay");
+      else if(data.phase2) setPastView("p2_overlay");
       setActiveTab("review");
-      window.location.hash = 'visit-' + useId;
+      window.location.hash = 'visit-' + id;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }catch(e){
-      setError(e.message);
+      setPastError(e.message);
     }finally{
       setLoadingVisitId(null);
     }
-  }, [visitId, token]);
+  }, [token]);
 
   useEffect(() => {
     const hash = window.location.hash;
     if (hash.startsWith('#visit-')) {
-        load(hash.replace('#visit-', ''));
+      openPast(hash.replace('#visit-', ''));
     }
-  }, [load]);
+  }, [openPast]);
 
   const submitReview = async()=>{
-    const res = await fetch(API+`/visits/${visitId}/review`,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({doctor_notes:notes,mask_confirmed:confirmed,review_status:"reviewed"})});
-    if(!res.ok){ setError("Failed to save"); return; }
-    setVisit(await res.json()); setMsg("Review saved."); loadPatients();
+    if(!pastVisit) return;
+    const res = await fetch(API+`/visits/${pastVisit.visit_id}/review`,{
+      method:"POST",
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+      body:JSON.stringify({doctor_notes:notes,mask_confirmed:confirmed,review_status:"reviewed"})
+    });
+    if(!res.ok){ setPastError("Failed to save"); return; }
+    const updated = await res.json();
+    setPastVisit(updated);
+    setMsg("Review saved.");
+    loadPatients();
   };
 
   const buildTabs = (resData) => {
@@ -951,14 +1035,15 @@ function DoctorView({token,name,isVerified,logout}){
   };
 
   const getShownImage = (v, resData) => {
-    if(resData && v.startsWith("p1_")) return resData.phase1?.images[v.replace("p1_","")];
-    if(resData && v.startsWith("p2_")) return resData.phase2?.images[v.replace("p2_","")];
-    return null;
+    if(!resData) return null;
+    if(v.startsWith("p1_") && resData.phase1?.images) return resData.phase1.images[v.replace("p1_","")];
+    if(v.startsWith("p2_") && resData.phase2?.images) return resData.phase2.images[v.replace("p2_","")];
+    return resData.phase1?.images?.overlay || resData.phase2?.images?.overlay || null;
   };
 
   const currentPatientObj = patients.find(p=>p.patient_id === selectedPatientId);
-  const activeChatUserId = visit ? visit.patient_user_id : (currentPatientObj ? currentPatientObj.patient_user_id : null);
-  const activeChatUrl = visit ? `/messages/doctor/thread/${visit.patient_id}` : (selectedPatientId ? `/messages/doctor/thread/${selectedPatientId}` : null);
+  const activeChatUserId = pastVisit ? pastVisit.patient_user_id : (currentPatientObj ? currentPatientObj.patient_user_id : null);
+  const activeChatUrl = pastVisit ? `/messages/doctor/thread/${pastVisit.patient_id}` : (selectedPatientId ? `/messages/doctor/thread/${selectedPatientId}` : null);
 
   const bottomSections = (
     <>
@@ -971,7 +1056,7 @@ function DoctorView({token,name,isVerified,logout}){
           <p style={{color:"var(--ink-faint)",fontSize:13,margin:0}}>No patients assigned yet.</p>
         ) : (
           <div style={{display:"flex", gap:10, alignItems:"center"}}>
-            <select value={selectedPatientId||""} onChange={e=>setSelectedPatientId(Number(e.target.value))} style={{marginBottom:0}}>
+            <select id="assigned_patient_select" name="assigned_patient" value={selectedPatientId||""} onChange={e=>setSelectedPatientId(Number(e.target.value))} style={{marginBottom:0}}>
               {[...new Map(patients.map(p=>[p.patient_id, p])).values()].map(p=>(
                 <option key={p.patient_id} value={p.patient_id}>Patient #{p.patient_id} — {p.patient_name}</option>
               ))}
@@ -986,7 +1071,7 @@ function DoctorView({token,name,isVerified,logout}){
         </div>
         {patients.length===0 && <p style={{color:"var(--ink-faint)",fontSize:13,margin:0}}>No patient visits found.</p>}
         {patients.map(v=>(
-          <div key={v.visit_id} className={`hist-item ${loadingVisitId === v.visit_id ? 'loading-row' : ''}`} style={{cursor:"pointer"}} onClick={()=>load(v.visit_id)}>
+          <div key={v.visit_id} className={`hist-item ${loadingVisitId === v.visit_id ? 'loading-row' : ''}`} style={{cursor:"pointer"}} onClick={()=>openPast(v.visit_id)}>
             <span className="mono">{loadingVisitId === v.visit_id ? "Loading..." : "#" + v.visit_id}</span>
             <span>{v.patient_name}</span>
             <span className="mono">{v.coverage_pct?.toFixed(2)}%</span>
@@ -1004,12 +1089,11 @@ function DoctorView({token,name,isVerified,logout}){
         <div className="brand"><h1>DFU Clinical Platform</h1><span className="tag">Doctor</span></div>
         <div className="userbar">{name || "Doctor"}<button className="ghost" onClick={logout}>Log out</button></div>
       </header>
-      {!isVerified && <div className="warn" style={{margin:"18px 0"}}>⚠ Your account is pending admin approval.</div>}
+      {!isVerified && <div className="warn" style={{margin:"18px 0"}}>Your account is pending admin approval.</div>}
       <div className="main-nav">
          <button className={activeTab==="review"?"active":""} onClick={()=>setActiveTab("review")}>Clinical Review</button>
          <button className={activeTab==="progression"?"active":""} onClick={()=>setActiveTab("progression")}>Progression Tool</button>
       </div>
-
       {activeTab === "progression" ? (
         <div>
           <div style={{marginTop:20}}>
@@ -1019,48 +1103,48 @@ function DoctorView({token,name,isVerified,logout}){
         </div>
       ) : (
         <div>
-          {visit ? (
+          {pastVisit ? (
             <div id="doctor-report-area" className="main-grid reveal-in" style={{marginTop:20}}>
               <div className="card viewer">
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center", padding:"12px 18px",borderBottom:"1px solid var(--line)"}}>
-                    <span className="eyebrow" style={{marginBottom:0}}>Visit #{visit.visit_id} — {new Date(visit.created_at).toLocaleDateString()}</span>
+                    <span className="eyebrow" style={{marginBottom:0}}>Visit #{pastVisit.visit_id} — {new Date(pastVisit.created_at).toLocaleDateString()}</span>
                     <div style={{display:'flex', gap:10}}>
-                      <button className="ghost" style={{padding:'6px 12px'}} onClick={()=>{setVisit(null); window.history.pushState(null, null, ' ');}}>Close</button>
+                      <button className="ghost" style={{padding:'6px 12px'}} onClick={()=>{setPastVisit(null); setLookupId(""); window.history.pushState(null, null, ' ');}}>Close</button>
                     </div>
                 </div>
-                {visit.patient_notes && (
+                {pastVisit.patient_notes && (
                   <div style={{padding:"14px 18px",borderBottom:"1px solid var(--line)",background:"var(--panel2)"}}>
                     <div className="eyebrow" style={{marginBottom:6}}>Patient reported</div>
-                    <div style={{fontSize:13.5,color:"var(--ink)"}}>{visit.patient_notes}</div>
+                    <div style={{fontSize:13.5,color:"var(--ink)"}}>{pastVisit.patient_notes}</div>
                   </div>
                 )}
                 <div className="tabs">
-                  {buildTabs(visit).map(([id,label])=><button key={id} className="tab" aria-selected={view===id} onClick={()=>setView(id)}>{label}</button>)}
+                  {buildTabs(pastVisit).map(([id,label])=><button key={id} className="tab" aria-selected={pastView===id} onClick={()=>setPastView(id)}>{label}</button>)}
                 </div>
                 <div className="canvas">
-                  <img src={getShownImage(view, visit)} alt={view}/>
+                  <img src={getShownImage(pastView, pastVisit)} alt={pastView}/>
                 </div>
                 <div style={{padding:"18px", borderTop:"1px solid var(--line)"}}>
                   <div className="eyebrow">Clinician review</div>
-                  <textarea placeholder="Doctor notes" value={notes} onChange={e=>setNotes(e.target.value)} style={{minHeight:80}}/>
-                  <label className="check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> AI mask looks correct</label>
+                  <textarea id="doctor_review_notes" name="doctor_review_notes" placeholder="Doctor notes" value={notes} onChange={e=>setNotes(e.target.value)} style={{minHeight:80}}/>
+                  <label className="check"><input id="doctor_mask_confirmed" name="mask_confirmed" type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> AI mask looks correct</label>
                   <button className="primary" style={{width:"100%"}} onClick={submitReview}>Save review</button>
                   {msg && <p className="fade-in" style={{color:"var(--teal)",fontSize:13,marginTop:10}}>{msg}</p>}
                 </div>
               </div>
               <div style={{display:'flex', flexDirection:'column', gap:20}}>
-                 {visit.phase1 && <Readout title="Heuristic-based" data={visit.phase1} />}
-                 {visit.phase2 && <Readout title="ML Pipeline" data={visit.phase2} />}
+                 {pastVisit.phase1 && <Readout title="Heuristic-based" data={pastVisit.phase1} />}
+                 {pastVisit.phase2 && <Readout title="ML Pipeline" data={pastVisit.phase2} />}
               </div>
             </div>
           ) : (
             <div className="card" style={{margin:"24px 0 16px",padding:18}}>
               <div className="eyebrow">Look up visit by ID</div>
               <div style={{display:"flex",gap:10}}>
-                <input placeholder="Visit ID (e.g. 384712)" value={visitId} onChange={e=>setVisitId(e.target.value)} style={{marginBottom:0}}/>
-                <button className="primary" onClick={()=>load()}>Load</button>
+                <input id="doctor_lookup_id" name="lookup_id" placeholder="Visit ID (e.g. 1)" value={lookupId} onChange={e=>setLookupId(e.target.value)} style={{marginBottom:0}}/>
+                <button className="primary" onClick={()=>openPast(lookupId)}>Load</button>
               </div>
-              {error && <div className="err" style={{marginTop:12}}>{error}</div>}
+              {pastError && <div className="err" style={{marginTop:12}}>{pastError}</div>}
             </div>
           )}
           {bottomSections}
@@ -1076,6 +1160,7 @@ function AdminPanel(){
   const [unlocked,setUnlocked] = useState(false);
   const [pending,setPending] = useState([]);
   const [error,setError] = useState(null);
+
   const load = async(k)=>{
     try{
       const res = await fetch(API+"/admin/pending-doctors",{headers:{"X-Admin-Key":k}});
@@ -1083,21 +1168,26 @@ function AdminPanel(){
       setPending(await res.json()); setUnlocked(true);
     } catch(e){ setError(e.message); }
   };
+
   const approve = async(id)=>{
     await fetch(API+`/admin/approve-doctor/${id}`,{method:"POST",headers:{"X-Admin-Key":key}});
     load(key);
   };
+
   const viewDocument = async(doctorId)=>{
     const res = await fetch(API+`/admin/doctor-license/${doctorId}`,{headers:{"X-Admin-Key":key}});
     if(res.ok) window.open(URL.createObjectURL(await res.blob()), "_blank");
   };
+
   if(!unlocked) return (
     <div className="auth-center"><div className="card authcard">
-      <h2>Admin Panel</h2><input placeholder="Admin key" type="password" value={key} onChange={e=>setKey(e.target.value)}/>
+      <h2>Admin Panel</h2>
+      <input id="admin_key_input" name="admin_key" placeholder="Admin key" type="password" value={key} onChange={e=>setKey(e.target.value)}/>
       <button className="primary" style={{width:"100%"}} onClick={()=>load(key)}>Unlock</button>
       {error && <div className="err" style={{marginTop:12}}>{error}</div>}
     </div></div>
   );
+
   return (
     <div className="wrap" style={{padding:"24px 0"}}><div className="card" style={{padding:18}}>
       <div className="eyebrow">Pending doctor verifications</div>
@@ -1122,6 +1212,7 @@ function App(){
   if(!token) return <div className="wrap"><AuthForm onAuth={login}/></div>;
   return role==="doctor" ? <DoctorView token={token} name={name} isVerified={isVerified} logout={logout}/> : <PatientView token={token} name={name} logout={logout}/>;
 }
+
 ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
 </script>
 </body>
