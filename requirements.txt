@@ -13,10 +13,10 @@ pydantic==2.9.2
 email-validator==2.2.0
 
 # Phase 1 + Phase 2 shared
-numpy==1.26.4
+numpy>=1.26.0
 opencv-python-headless==4.10.0.84
 Pillow==10.4.0
-onnxruntime==1.19.2
+onnxruntime>=1.19.0
 
 # Cloud Storage & Model Download
 cloudinary==1.41.0
