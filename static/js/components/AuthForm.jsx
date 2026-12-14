@@ -327,7 +327,11 @@ function AuthForm({onAuth}){
         </div>
       </div>
 
-      <p className="disclaimer">For educational and clinical research support only. Not a standalone medical diagnosis.</p>
+      <p className="disclaimer">
+        For educational and clinical research support only. Not a standalone medical diagnosis. ·{" "}
+        <a href="/privacy.html" style={{color:"var(--ink-dim)",textDecoration:"underline"}}>Privacy Policy</a> ·{" "}
+        <a href="/terms.html" style={{color:"var(--ink-dim)",textDecoration:"underline"}}>Terms</a>
+      </p>
     </div>
   );
 }

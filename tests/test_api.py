@@ -181,6 +181,10 @@ class TestDFUPlatform(unittest.TestCase):
         self.assertEqual(h.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(h.headers.get("X-Frame-Options"), "DENY")
 
+        # Hosted legal pages for Google OAuth Branding verification
+        self.assertEqual(self.client.get("/privacy.html").status_code, 200)
+        self.assertEqual(self.client.get("/terms.html").status_code, 200)
+
         # Create a verified doctor for onboarding
         self._register_doctor("gdoc@example.com", "Dr. Google")
         pending = self.client.get("/admin/pending-doctors", headers={"X-Admin-Key": "test-admin-key"}).json()

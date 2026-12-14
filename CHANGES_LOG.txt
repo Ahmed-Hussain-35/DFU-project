@@ -383,3 +383,16 @@ SECTION 34: Rewrite README.md
   * Replaced outdated README with a clean, emoji-free, accurate overview
     covering Phase 1/2 ML pipelines, Patient/Doctor/Admin portals, WebSocket
     chat, SMTP alerts, local setup with .env, tests, and deployment pointer.
+
+================================================================================
+SECTION 35: Hosted Privacy Policy & Terms of Service Pages for Google OAuth
+================================================================================
+- static/privacy.html & static/terms.html
+  * Added standalone hosted legal pages styled in the DFU Analyser theme,
+    served directly at /privacy.html and /terms.html for Google Auth Platform
+    Branding verification.
+- static/js/components/AuthForm.jsx & static/index.html
+  * Linked /privacy.html and /terms.html in the homepage disclaimer footer and
+    bumped asset cache-buster to ?v=20261214d.
+- tests/test_api.py
+  * Added /privacy.html and /terms.html HTTP 200 checks in test_04.
