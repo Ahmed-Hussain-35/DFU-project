@@ -357,7 +357,7 @@ async def upload_visit(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     notes: str = Form(""),
-    phases: str = Form("phase1"),
+    phases: str = Form("phase1,phase2"),
     user: User = Depends(require_role("patient")),
     db: Session = Depends(get_db),
 ):
@@ -390,8 +390,11 @@ async def upload_visit(
 
     if "phase2" in wanted:
         try:
+            print("Running phase2 ML Pipeline")
             p2_res = await run_in_threadpool(phase2.analyze, image)
+            print("Phase2 Completed Successfully")
         except Exception as e:
+            print(f"Phase2 Exception :{e}")
             errors.append(f"Phase 2 failed: {e}")
 
     if not p1_res and not p2_res:
