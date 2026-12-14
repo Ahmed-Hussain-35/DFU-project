@@ -1,7 +1,7 @@
 """
 Visits router — handles uploads (Phase 1 / Phase 2 / both), history,
 individual visit fetch, doctor review, progression simulation, and comparison.
-Merged with Cloudinary storage + Neon PostgreSQL + low-memory optimizations.
+Merged with Cloudinary storage + Neon PostgreSQL + SMTP email background notifications.
 """
 import base64
 import ctypes
@@ -10,6 +10,7 @@ import gc
 import io
 import json
 import os
+import traceback
 from typing import Optional, Union
 import urllib.request
 import uuid
@@ -63,7 +64,7 @@ os.makedirs(ARTIFACT_DIR, exist_ok=True)
 
 
 def _trim_memory():
-    """Forces Python and the C++ heap allocator (glibc) to release unused memory immediately."""
+    """Forces Python and libc heap allocator to release unused RAM immediately."""
     gc.collect()
     try:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
@@ -109,7 +110,7 @@ def _save_artifact_b64(
         if url:
             return url
 
-    # 2. Local Fallback (if Cloudinary is unavailable or not configured)
+    # 2. Local Fallback
     try:
         _, b64_part = (
             data_uri.split(",", 1) if "," in data_uri else ("", data_uri)
@@ -357,7 +358,7 @@ async def upload_visit(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     notes: str = Form(""),
-    phases: str = Form("phase1,phase2"),
+    phases: Optional[Union[list[str], str]] = Form(None),
     user: User = Depends(require_role("patient")),
     db: Session = Depends(get_db),
 ):
@@ -373,34 +374,51 @@ async def upload_visit(
     except Exception:
         raise HTTPException(400, "Could not read image")
 
-    wanted = {
-        p.strip()
-        for p in phases.split(",")
-        if p.strip() in ("phase1", "phase2")
-    } or {"phase1"}
+    # Flexible checkbox & multi-select parsing
+    wanted = set()
+    if phases:
+        if isinstance(phases, list):
+            for item in phases:
+                for sub in str(item).split(","):
+                    if sub.strip() in ("phase1", "phase2"):
+                        wanted.add(sub.strip())
+        elif isinstance(phases, str):
+            for sub in phases.split(","):
+                if sub.strip() in ("phase1", "phase2"):
+                    wanted.add(sub.strip())
+
+    if not wanted:
+        wanted = {"phase1", "phase2"}
+
+    print(f"📋 Requested Pipelines: {wanted}")
 
     p1_res = p2_res = None
     errors = []
 
     if "phase1" in wanted:
         try:
+            print("🚀 Executing Phase 1 (Heuristic Engine)...")
             p1_res = await run_in_threadpool(phase1.analyze, image)
+            print("✅ Phase 1 Succeeded!")
         except Exception as e:
+            print("❌ Phase 1 Error:")
+            traceback.print_exc()
             errors.append(f"Phase 1 failed: {e}")
 
     if "phase2" in wanted:
         try:
-            print("Running phase2 ML Pipeline")
+            print("🚀 Executing Phase 2 (ML Pipeline)...")
             p2_res = await run_in_threadpool(phase2.analyze, image)
-            print("Phase2 Completed Successfully")
+            print("✅ Phase 2 Succeeded!")
         except Exception as e:
-            print(f"Phase2 Exception :{e}")
+            print("❌ Phase 2 Error:")
+            traceback.print_exc()
             errors.append(f"Phase 2 failed: {e}")
 
     if not p1_res and not p2_res:
         del raw, image
         _trim_memory()
-        raise HTTPException(500, "; ".join(errors) or "Analysis failed")
+        raise HTTPException(500, "; ".join(errors) or "Analysis failed on both engines")
 
     # Upload original image to Cloudinary & get secure URL
     uploaded_url = _save_upload(raw)
@@ -531,7 +549,7 @@ async def upload_visit(
     if errors:
         out["partial_errors"] = errors
 
-    # Clean up heavy objects and trim heap memory
+    # Clean up heavy memory objects
     del raw, image, p1_res, p2_res
     _trim_memory()
 
