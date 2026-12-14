@@ -1,0 +1,398 @@
+# DFU Clinical Platform — Production Fixes & Change Log
+Started: 2026-12-13
+
+Every file modification is logged here with exact details so any change can be retraced or reverted.
+
+## 1. app/routers/auth_router.py
+- Added `get_current_user` import and `ALLOWED_LICENSE_EXTS` / `MAX_LICENSE_BYTES` (10 MB) constants.
+- `POST /auth/register`:
+  - Added validation: non-empty `full_name`, password length >= 6.
+  - Moved patient `doctor_id` validation (and `Doctor.is_verified == True` check) BEFORE committing `User` so invalid requests do not leave orphaned `User` rows.
+  - Included `user_id` and `is_verified` in register response.
+- `POST /auth/login`: Included `user_id` in login response.
+- `GET /auth/me`: Added endpoint returning `user_id`, `email`, `role`, `full_name`, and `is_verified` (for doctors) so the frontend can refresh verification status and know `user_id`.
+- `POST /auth/doctor/upload-license`: Added extension allowlist (`.jpg`, `.jpeg`, `.png`, `.webp`, `.pdf`) and 10 MB size limit.
+
+## 2. app/routers/visits_router.py
+- Added `MAX_UPLOAD_BYTES` (15 MB) limit in `POST /visits/upload`.
+- Offloaded `phase1.analyze` and `phase2.analyze` to `run_in_threadpool` so inference does not block the async event loop.
+- Computed `phase1.check_image_quality(image)` when only `phase2` is run.
+- Added `_authorize_visit_access(v, user)` helper enforcing patient ownership or verified assigned doctor access on:
+  - `GET /visits/{visit_id}`
+  - `GET /visits/{visit_id}/image` (new endpoint serving the original uploaded image)
+  - `POST /visits/{visit_id}/review` (also added 404 check when visit is missing)
+  - `POST /visits/{visit_id}/simulate`
+  - `POST /visits/compare` (checked for both `old` and `new` visits)
+- Added `GET /visits/doctor/patients` returning all patients assigned to the doctor (including newly registered patients with 0 visits) with `patient_id`, `patient_user_id`, `patient_name`, `email`, and `visit_count`.
+- Added `patient_user_id` to `GET /visits/doctor/my-patients` items.
+
+## 3. app/routers/ws_router.py
+- Offloaded `send_email(...)` to `asyncio.create_task(asyncio.to_thread(...))` so SMTP calls do not block the WebSocket event loop.
+
+## 4. app/inference.py & app/inference2.py
+- `app/inference.py`: Added `DFU_MODEL` env var support, lazy model loading via `_ensure_loaded()`, and `weights_only=False` in `torch.load`.
+- `app/inference2.py`: Reuses Phase 1's loaded `_ulcer_model` when both point to the same PyTorch checkpoint, avoiding loading two identical 246 MB U-Net++ models in RAM.
+
+## 5. Frontend (static/js/)
+- `hooks/useAuth.jsx`: Added `userId` state in `sessionStorage` (`dfu_user_id`) and `updateVerified(v, uid)` helper.
+- `components/App.jsx`: Passed `userId` and `updateVerified` to `DoctorView` and `PatientView`.
+- `components/AuthForm.jsx`: Added client-side password length & doctor selection validation, surfaced license upload errors, and passed `data.user_id` to `onAuth`.
+- `components/ChatPanel.jsx`: Cleared stale messages/errors when switching patients, deduplicated WebSocket messages by `id`, cleared error on `ws.onopen`, and used `sender_id === myUserId` for message ownership.
+- `components/DoctorView.jsx`:
+  - Refreshes `/auth/me` on mount to sync `isVerified` and `myUserId`.
+  - Fetches `GET /visits/doctor/patients` alongside `/visits/doctor/my-patients` so newly registered patients with 0 visits appear immediately in the dropdown and chat works immediately on page render.
+  - Fetches `/visits/{id}/image` with auth header for the `Original` tab, added `Boundary` tabs, and displays `image_quality.warnings`.
+  - Filters `ProgressionPanel` history to the currently selected patient.
+- `components/PatientView.jsx`:
+  - Refreshes `/auth/me` on mount to sync `myUserId`.
+  - Fetches `/visits/{id}/image` with auth header for the `Original` tab on past visits, added `Boundary` tabs, and displays `image_quality.warnings`.
+- `components/ProgressionPanel.jsx`:
+  - Filters eligible visits by selected `phase` (`phase1` vs `phase2`) and fixes verdict banner background for `WORSENING` statuses.
+- `components/AdminPanel.jsx`:
+  - Added `Verified doctors` section with `Revoke` action (`/admin/reject-doctor/{id}`) and empty-state messages.
+
+## 6. requirements.txt & tests/test_api.py
+- `requirements.txt`: Pinned `bcrypt==4.0.1` alongside `passlib[bcrypt]==1.7.4` (fixes `ValueError` / `AttributeError` crash in `passlib` with `bcrypt>=4.1`).
+- `tests/test_api.py`: Added isolated `unittest` + `TestClient` suite covering registration validation, orphan-user prevention, zero-visit patient visibility + WebSocket chat, original image serving, IDOR access control, and doctor review.
+
+
+## 7. Production Readiness, Google Auth, & Free-Tier Deployment
+- `app/models.py`: Normalized `postgres://` -> `postgresql://` and enabled `pool_pre_ping=True` for managed PostgreSQL (Neon/Supabase).
+- `app/routers/visits_router.py`:
+  - Added `_find_visit(db, visit_ref)` so `/visits/{visit_ref}`, `/image`, `/review`, `/simulate`, and `/compare` accept `public_id` tokens (e.g. `a3f9c012`) as well as numeric IDs.
+  - Added `public_id` to `/visits/history` and `/visits/doctor/my-patients`, plus `limit`/`offset` pagination on list endpoints.
+  - Added `_save_artifact_b64` / `_load_artifact_b64` to store generated overlays/masks/tissue maps as compressed WebP files under `ARTIFACT_DIR` (`uploads/artifacts/`) instead of base64 blobs in the database, while staying backwards-compatible with existing `data:` rows.
+- `app/routers/auth_router.py`, `static/index.html`, `static/js/components/AuthForm.jsx`:
+  - Added `GET /auth/config` and `POST /auth/google` (Google Identity Services ID token verification + 1-step onboarding for new Patient/Doctor accounts).
+- `app/main.py`:
+  - Added sliding-window rate limiting on `/auth/login`, `/auth/register`, `/auth/google`, and `/visits/upload`, security response headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`), and DB ping in `/health`.
+- `static/js/components/DoctorView.jsx` & `PatientView.jsx`:
+  - Updated URLs to `?visit=<public_id>` using `history.replaceState` and displayed `#<public_id>` in visit headers, history lists, and lookup input.
+- `requirements.txt`: Added `google-auth==2.35.0`, `requests==2.32.3`, `psycopg2-binary==2.9.9`.
+- Added `Dockerfile`, `.dockerignore`, `.env.example`, and `DEPLOY.md` for free-tier deployment on Hugging Face Spaces (16 GB RAM) + Neon PostgreSQL.
+- `tests/test_api.py`: Added `public_id` lookup, `/health` + security headers, and Google OAuth onboarding/login tests.
+
+## 8. Complete UI/UX Overhaul & Optional Doctor Selection
+- `app/routers/auth_router.py`: Made `doctor_id` optional during patient signup (`POST /auth/register` and `POST /auth/google`).
+- `app/routers/messages_router.py`: `GET /messages/patient/contact` returns `{"assigned": False, ...}` (200) instead of 404 when a patient hasn't picked a doctor yet.
+- `static/css/styles.css`: Redesigned into a two-column App Shell (`.app-shell`, `.sidebar`, `.main-area`, `.seg-toggle`, `.kpi-row`, `.split-chat`, status pills) with responsive mobile collapse.
+- `static/js/components/Shared.jsx`: Added `DynamicReadout` with a segmented pill toggle (`ML Pipeline (Phase 2)` vs `Heuristic (Phase 1)`) so only one output is shown at a time.
+- `static/js/components/PatientView.jsx`: Split into 5 focused sidebar views (`Scan & Analyze`, `Visit History`, `Progression`, `Messages`, `My Doctor`), synced image viewer tabs to the selected model, and added a top CTA banner when no doctor is assigned.
+- `static/js/components/DoctorView.jsx`: Split into 4 focused sidebar views (`Case Queue` with KPIs & status filters + `Case Review` with dynamic model toggle, `Patients` directory, `Progression`, and `Messages` split-pane inbox).
+- `static/js/components/AuthForm.jsx`: Made doctor selection optional during registration and Google onboarding.
+- `tests/test_api.py`: Added `test_05_patient_signup_without_doctor_then_assign_after_login`.
+
+## 9. Flagship Apple/Samsung-Inspired UI Redesign
+- `static/css/styles.css`: Rebuilt visual design with deep OLED dark canvas, frosted-glass sticky top navigation (`.topnav`), centered pill nav (`.nav-links`), account avatar dropdown menu (`.acct-menu` with Sign out tucked inside at the bottom), Bento summary cards (`.bento-3`, `.bento-card`), iOS-style segmented controls (`.seg-toggle`), and split hero auth showcase (`.auth-hero`).
+- `static/js/motion.js`: Simplified to splash + scan-line sync without injecting conflicting fixed pill overlays.
+- `static/index.html`: Added `Plus Jakarta Sans` + `JetBrains Mono` fonts and `?v=20261213` cache-busting on CSS/JS assets.
+- `static/js/components/AuthForm.jsx`: Split Apple-style hero showcase on the left + frosted-glass Sign In / Create Account segmented card on the right.
+- `static/js/components/Shared.jsx`: Added `BrandMark`, `AccountMenu` (avatar pill + dropdown with Care Team & Sign out), SVG `RadialGauge`, `SummaryBento` (3-card infection gauge / coverage / Wagner grade strip + `ML Pipeline` vs `Heuristic` segmented toggle), and `DynamicReadout`.
+- `static/js/components/ChatPanel.jsx`: Upgraded to iMessage-style rounded gradient bubbles and pill composer.
+- `static/js/components/PatientView.jsx` & `DoctorView.jsx`: Replaced the sidebar + top logout clutter with the sticky frosted-glass `.topnav` + `AccountMenu` + `SummaryBento` + `DynamicReadout`.
+- `static/js/components/ProgressionPanel.jsx`: Updated visit selectors to display `public_id` tokens and widened the Model Type dropdown.
+
+## 10. Glassmorphism, Claymorphism & Neumorphism Layer
+- `static/css/styles.css`:
+  - **Glassmorphism**: Sticky `.topnav`, `.acct-menu`, `.card`, `.banner-cta`, `.hero-feat`, `.clay-theirs` bubbles (`backdrop-filter: saturate(190%) blur(26px)`, translucent gradients, specular top hairlines).
+  - **Claymorphism**: `.bento-card` 3D rounded tiles, `button.primary`, `.brand-mark`, `.avatar`, `.nav-pill-count`, `.status` pills, and `.clay-mine` chat bubbles (inner top specular highlight + inner bottom depth shadow + outer lift).
+  - **Neumorphism**: Recessed dark wells for `.nav-links`, `.seg-toggle`, `input/select/textarea`, `.drop`, and `.track`; soft extruded dark titanium tiles for `.hist-item`, `.roster-item`, `.acct-btn`, and `button.ghost`.
+- `static/js/components/ChatPanel.jsx`: Added `clay-mine` / `clay-theirs` bubble classes.
+- `static/index.html`: Bumped asset query strings to `?v=20261213b`.
+
+## 11. Google Auth Dependency & Diagnostics Fix
+- Installed `google-auth==2.35.0` and `requests==2.32.3` in `.venv`.
+- `app/routers/auth_router.py`: Separated `ImportError` handling in `_verify_google_token`, added `clock_skew_in_seconds=60`, and surfaced/logged the exact verification error instead of masking exceptions.
+
+## 12. Visual Contrast, Performance, Copy Token, WhatsApp Timestamps, Unread Badge & Reassignment Archive
+- `static/css/motion.css` & `static/css/styles.css`:
+  - Removed conflicting `.tab[aria-selected="true"]{background:transparent}` rule from `motion.css` and enforced high-contrast dark text on bright pill in `styles.css` (fixes blackened `Original` tab).
+  - Removed heavy animated `blur(30px)` background and stacked `backdrop-filter` layers on `.card`/`.hero-feat` to eliminate UI lag.
+  - Increased `.hero-title` and `.page-head h2` `line-height` and `padding-bottom` so gradient text descenders (`y`, `g`) are not clipped.
+  - Added `.copy-btn` and `.chat-date-sep` styling.
+- `app/models.py`: Added `Visit.doctor_id` (with SQLite backfill) and `Message.read_at`.
+- `app/routers/visits_router.py`:
+  - Recorded `Visit.doctor_id` on upload.
+  - Updated `_authorize_visit_access(..., write=...)`, `/visits/doctor/patients`, `/visits/doctor/my-patients`, and `/visits/{visit_ref}` (`can_edit`, `is_current_patient`, `is_active_assignment`) so former doctors keep read-only access to visits from their care while new reviews are blocked (`403`) and future visits for the new doctor remain private.
+  - Added `GET /visits/doctor/unassigned-patients` and `POST /visits/doctor/claim-patient/{patient_id}` for verified doctors.
+- `app/routers/messages_router.py` & `app/routers/ws_router.py`:
+  - Standardized UTC `"Z"` timestamps, added `GET /messages/patient/summary` and `POST /messages/patient/mark-read`, and allowed former doctors read-only access to their historical chat thread (`GET /messages/doctor/thread/{patient_id}`).
+- `static/js/components/ChatPanel.jsx`: Added WhatsApp-style date separator pills (`Today`, `Yesterday`, date), message timestamps, and `readOnly` mode.
+- `static/js/components/Shared.jsx`, `PatientView.jsx`, `DoctorView.jsx`: Added `CopyTokenButton`, live unread message badge on Patient's `Messages` nav pill, read-only case/chat handling for former doctors, and Unassigned Patients assignment UI.
+- `static/index.html`: Bumped asset query strings to `?v=20261213c`.
+- `tests/test_api.py`: Added `test_06_reassignment_preserves_readonly_history_and_unread_count`.
+
+## 13. Non-Guessable Public IDs for Patients & Doctors
+- `app/models.py`: Added `public_id` (`DR-xxxxxxxx` / `PT-xxxxxxxx`) columns to `Doctor` and `Patient`, plus automatic SQLite column migration and startup backfill (`_backfill_public_ids`) for existing rows.
+- `app/routers/auth_router.py`, `admin_router.py`, `messages_router.py`, `visits_router.py`:
+  - Added `_find_doctor` and `_find_patient` helpers resolving by `public_id` (with integer fallback for backwards compatibility).
+  - Updated all public endpoints (`/auth/doctors`, `/auth/patient/change-doctor`, `/admin/*`, `/messages/*`, `/visits/*`) to return and accept `DR-xxxxxxxx` and `PT-xxxxxxxx` IDs instead of sequential integers.
+- `static/js/components/AuthForm.jsx`, `PatientView.jsx`, `DoctorView.jsx`: Removed `Number()` casts on `doctor_id` and `patient_id` so string `public_id` tokens work everywhere, widened patient ID column in `DoctorView`, and fixed `1 scan` singular grammar.
+- `static/index.html`: Bumped asset query strings to `?v=20261213d`.
+- `tests/test_api.py`: Added assertions verifying `PT-` and `DR-` prefixed public IDs.
+
+## 14. Brand Rename ("DFU Analyser") & Doctor Patient Stack + Visits Modal
+- `static/index.html`, `static/css/styles.css`, `static/js/components/Shared.jsx`, `AuthForm.jsx`, `PatientView.jsx`, `DoctorView.jsx`:
+  - Renamed brand to **DFU Analyser** with stacked typography (large **DFU** above small tracked **ANALYSER**) and bumped cache-buster to `?v=20261213e`.
+- `app/models.py`, `app/routers/auth_router.py`, `app/routers/visits_router.py`:
+  - Added `Patient.assigned_at` (updated on reassignment/claim) and UTC `"Z"` timestamps across visit endpoints.
+  - Updated `GET /visits/doctor/patients` to sort LIFO by latest activity (`max(latest_visit_at, assigned_at, created_at)`) and return `pending_count`, `latest_visit_at`, `assigned_at`, and `latest_visit`.
+- `static/js/components/DoctorView.jsx`:
+  - Grouped the Doctor Queue into one stacked row per patient (newest activity on top), displaying patient ID, clickable patient name, date & time, scan/pending counts, and latest severity.
+  - Added a glass/clay **Patient Visits Modal** when clicking any patient's name (in Queue or Patients Directory), showing patient ID + Copy button, email, KPI summary, `Newest First / Oldest First` sort toggle, and all sorted visits with date, time, coverage, severity, Wagner grade, and status.
+- `tests/test_api.py`: Added `test_07_doctor_patient_stack_order_lifo`.
+
+## 15. Progression Dropdown Date & Time
+- `app/routers/visits_router.py`: Returned `public_id` and UTC `"Z"` `date` in `compare_visits` response.
+- `static/js/components/ProgressionPanel.jsx`: Added `_fmtProgDateTime` to display local date and time in the Old/New visit dropdowns (e.g. `Visit #a3f9c012 (Dec 13, 2026 · 3:15 PM)`) and comparison cards.
+- `static/index.html`: Bumped cache-buster to `?v=20261213f`.
+
+## 16. Animated Save Review -> Review Saved -> Edit Review Button
+- `static/css/styles.css`: Added `.btn-saved` emerald clay styling and `@keyframes checkDraw` SVG checkmark animation.
+- `static/js/components/DoctorView.jsx`: Added `reviewBtnState` (`idle` -> `saving` spinner -> `saved` animated checkmark `"Review Saved"` -> settles to `"Edit Review"` for reviewed cases).
+- `static/index.html`: Bumped cache-buster to `?v=20261213g`.
+
+## 17. Persistent .env Loading & Always-Visible Google Sign-In
+- `app/__init__.py`: Added automatic `.env` file loader on package import (`os.environ.setdefault`) so `GOOGLE_CLIENT_ID`, `JWT_SECRET`, and `ADMIN_KEY` persist across terminal restarts.
+- `app/routers/auth_router.py`: Made `_get_google_client_id()` read `os.getenv("GOOGLE_CLIENT_ID")` dynamically.
+- `static/js/components/AuthForm.jsx`: Kept **Continue with Google** visibly rendered even if `GOOGLE_CLIENT_ID` is missing (displaying a clear setup message on click) and fitted the GIS button width dynamically to the card.
+- `static/index.html`: Bumped cache-buster to `?v=20261213h`.
+
+## 18. Progression Studio Direct Visit Token Search Inputs
+- `static/js/components/ProgressionPanel.jsx`: Added dedicated paste/search Visit ID inputs inside both the `OLD Visit` / `Target Simulation Visit` and `NEW Visit` panels (stripping optional `#`, auto-syncing with the dropdowns, and passing string tokens directly to `/visits/compare` and `/visits/{ref}/simulate`), plus inline error display.
+- `static/index.html`: Bumped cache-buster to `?v=20261213i`.
+
+## 19. Persist Progression Inputs Across Tab Switches
+- `static/js/components/ProgressionPanel.jsx`: Persisted `oldId`, `newId`, `oldSearch`, `newSearch`, and `phase` in `sessionStorage` (`dfu_prog_state`, automatically cleared on logout).
+- `static/js/components/DoctorView.jsx` & `PatientView.jsx`: Kept the Progression tab mounted (`display: none` when inactive) so pasted IDs and active comparison results never disappear when switching tabs to copy another visit ID.
+- `static/index.html`: Bumped cache-buster to `?v=20261213j`.
+
+## 20. Real-Time Peer Online/Offline Presence in Chat
+- `app/routers/ws_router.py`: Added `watchers` tracking and `broadcast_presence` in `ConnectionManager` plus `watch` event handling (gated by `_pair_allowed`) so peers immediately receive `{"type": "presence", "user_id": ..., "online": True/False}` when the other party logs in or logs out.
+- `static/js/components/ChatPanel.jsx`: Subscribes to peer presence on connect and reflects the peer's live online/offline status (`Live` green dot only when the peer is actually online, `Offline` when logged off).
+- `static/js/components/DoctorView.jsx`: Added a background presence WebSocket connection while the doctor is logged in (closing cleanly on logout).
+- `static/index.html`: Bumped cache-buster to `?v=20261213k`.
+- `tests/test_api.py`: Added `test_08_peer_presence_online_and_offline_on_logout`.
+
+## 21. Custom Drag-and-Drop Photo Dropzone & File Input Polish
+- `static/css/styles.css`: Added `[hidden], input[hidden] { display: none !important; }` (fixes `input { display: block }` overriding HTML `hidden` and exposing raw `[Choose File] No file chosen`), plus `.drop-icon` and `.drop.dragover`.
+- `static/js/components/PatientView.jsx`: Upgraded wound upload dropzone with claymorphic icon badge, `Browse Photo` pill, and full drag-and-drop support.
+- `static/js/components/AuthForm.jsx`: Replaced native file inputs for doctor license upload with custom styled `Browse` buttons showing selected filename.
+- `static/index.html`: Bumped cache-buster to `?v=20261213l`.
+
+## 22. Doctor Offline Unread Message Notifications
+- `app/routers/messages_router.py`: Added `GET /messages/doctor/summary` (`unread_count` + `by_patient`) and `POST /messages/doctor/mark-read/{patient_ref}`.
+- `static/js/components/DoctorView.jsx`: Added unread count pill on top-nav `Messages` button, per-patient unread badges in the Messages roster, real-time WS refresh, and automatic mark-read when viewing a patient's thread.
+- `static/index.html`: Bumped cache-buster to `?v=20261213m`.
+- `tests/test_api.py`: Added `test_09_doctor_unread_summary_for_offline_messages`.
+
+## 23. Patient Background WS Presence Guard
+- `static/js/components/PatientView.jsx`: Ignored non-message (`presence` / missing `id`) frames in the background unread-message WebSocket listener; bumped `static/index.html` to `?v=20261213n`.
+
+## 24. Fact-Checked Production Deployment Guide (DEPLOY.md)
+- Verified current 2026 free-tier limits via web search:
+  - Corrected Hugging Face Spaces note: **Docker Spaces require HF PRO ($9/mo)**; free accounts cannot run Docker Spaces.
+  - Corrected Oracle Cloud Always Free Ampere A1 limits: **2 OCPUs / 12 GB RAM** (updated mid-2026 from 4 OCPU / 24 GB).
+  - Documented Render/Koyeb/Railway (512 MB RAM) and Fly.io (256 MB RAM) limits, Neon Free Postgres (1 GB storage / 100 CU-hrs/mo), Google Cloud Run Always Free (360,000 GiB-s/mo, up to 32 GiB container), and Modal Starter ($30/mo free credits).
+- Rewrote `DEPLOY.md` as a comprehensive AI-handoff deployment guide covering Method A (Oracle Cloud Always Free + Neon + Caddy HTTPS), Method B (Google Cloud Run + Neon), and Method C (512 MB PaaS via Modal split or ONNX-only).
+
+================================================================================
+SECTION 25: Multi-Admin Accounts + Admin-to-Doctor Verification Chat
+================================================================================
+- app/models.py
+  * Rolled back temporary Doctor KYC column additions (registration_year,
+    council_state, clinic_name, gov_id_doc_path, verification_note,
+    reviewed_by_admin_id) per user request to defer doctor KYC changes and focus
+    on admin multi-account + admin-doctor chat first.
+- app/routers/admin_router.py
+  * Added multi-admin account endpoints:
+    - POST /admin/register (requires matching ADMIN_KEY invite/bootstrap key,
+      creates an independent User with role="admin" and returns Bearer JWT).
+    - POST /admin/login (email/password login returning Bearer JWT with role="admin").
+    - GET /admin/team (lists registered admin accounts).
+  * Updated _get_admin_actor to accept either Authorization: Bearer <admin_jwt>
+    or X-Admin-Key for backwards compatibility.
+  * Added doctor_user_id and is_verified fields to _fmt(d) doctor responses.
+- app/routers/ws_router.py
+  * Updated _pair_allowed to permit live WebSocket chat and presence subscriptions
+    between any admin user and any doctor user, alongside existing patient <->
+    assigned doctor chat rules.
+- app/routers/messages_router.py
+  * Added _find_doctor helper and admin verification chat endpoints:
+    - GET /messages/admin/summary (unread counts by doctor)
+    - GET /messages/admin/doctor-thread/{doctor_ref}
+    - POST /messages/admin/send/{doctor_ref}
+    - POST /messages/admin/mark-read/{doctor_ref}
+    - GET /messages/doctor/admins
+    - GET /messages/doctor/admin-thread/{admin_user_id}
+    - POST /messages/doctor/admin-send/{admin_user_id}
+    - POST /messages/doctor/mark-read-admin/{admin_user_id}
+  * Extended GET /messages/doctor/summary with by_admin unread counts included
+    in unread_count.
+- static/js/components/AdminPanel.jsx
+  * Rebuilt Admin Console in the glass/clay/neumorphic DFU Analyser theme with
+    3-mode sign-in (Sign In, New Admin with ADMIN_KEY, Key Only), Bento stats,
+    Verifications tab (with Message action per doctor), Doctor Chat split-pane
+    tab with unread badges and ChatPanel, and Admin Team tab with invite form.
+- static/js/components/App.jsx
+  * Added role==="admin" routing so admins signing in from the main login screen
+    route directly into AdminPanel with session logout support.
+- static/js/components/DoctorView.jsx
+  * Added Admin Verification Team section to Doctor Messages tab so pending and
+    verified doctors can view and message admins with unread badges and read
+    receipts, even before having any assigned patients.
+- static/index.html
+  * Bumped static script/style asset version query strings to ?v=20261213o.
+- tests/test_api.py
+  * Added test_10_multi_admin_and_admin_doctor_chat covering admin registration
+    key checks, multi-admin login & team listing, pending doctor verification
+    messaging over REST & WebSocket, unread badge tracking/mark-read, and approval
+    via admin Bearer JWT.
+
+================================================================================
+SECTION 26: Separate Admin Invite Key (ADMIN_INVITE_KEY) from Master ADMIN_KEY
+================================================================================
+- app/routers/admin_router.py
+  * Added ADMIN_INVITE_KEY = os.getenv("ADMIN_INVITE_KEY") or ADMIN_KEY.
+  * POST /admin/register now validates against ADMIN_INVITE_KEY instead of
+    master ADMIN_KEY, while X-Admin-Key still strictly checks ADMIN_KEY.
+- .env / .env.example
+  * Added ADMIN_INVITE_KEY separately from ADMIN_KEY.
+- static/js/components/AdminPanel.jsx & static/index.html
+  * Updated invite-key input placeholders to "Admin Invite Key" and bumped asset
+    version query strings to ?v=20261214a.
+- tests/test_api.py
+  * Updated test_10_multi_admin_and_admin_doctor_chat to verify ADMIN_INVITE_KEY
+    and ADMIN_KEY are enforced independently.
+
+================================================================================
+SECTION 27: Fix View License Preview Modal & Pending Doctor Late License Upload
+================================================================================
+- static/js/components/AdminPanel.jsx
+  * Replaced async window.open() in viewDocument() (which browsers block after
+    await fetch and hid errors silently) with an in-app glass/clay modal viewer
+    supporting image and PDF previews, a Download link, and visible error alerts.
+  * Changed disabled button label to "No License Uploaded" when has_license_doc
+    is false so missing documents are distinguishable from a broken button.
+- static/js/components/DoctorView.jsx
+  * Added an "Upload / Update License" button inside the pending-verification
+    banner (POST /auth/doctor/upload-license) so doctors who skipped license
+    upload during registration can upload one later from their dashboard.
+- static/index.html
+  * Bumped asset cache-buster query strings to ?v=20261214b.
+- tests/test_api.py
+  * Added doctor late license upload + GET /admin/doctor-license/{doctor_id}
+    verification inside test_10_multi_admin_and_admin_doctor_chat.
+
+================================================================================
+SECTION 28: Show Doctors Only Admins Who Messaged Them
+================================================================================
+- app/routers/messages_router.py
+  * Updated GET /messages/doctor/admins so a doctor only receives admin accounts
+    that have an existing message thread with that doctor (hiding uninvolved
+    admins, total admin count, and admin email addresses).
+- static/js/components/DoctorView.jsx
+  * Updated WebSocket incoming-message handler to refresh /messages/doctor/admins
+    live when a message arrives from a non-patient sender, and mark admin threads
+    read immediately when active. Renamed section eyebrow to "Admin Verification".
+- static/index.html
+  * Bumped asset cache-buster query strings to ?v=20261214c.
+- tests/test_api.py
+  * Updated test_10_multi_admin_and_admin_doctor_chat to verify doctors see []
+    before an admin contacts them and only the messaging admin afterward.
+
+================================================================================
+SECTION 29: Harden SMTP Config & Wire Email Notifications to Admin/REST Flows
+================================================================================
+- app/email_utils.py
+  * Replaced import-time env globals with dynamic _smtp_config() parsing so
+    empty SMTP_PORT / FROM_EMAIL strings never raise ValueError and runtime env
+    updates take effect cleanly.
+- app/routers/messages_router.py
+  * Added shared _deliver_and_notify helper and queued asynchronous send_email
+    background tasks across all REST send endpoints (patient/send, doctor/send,
+    doctor/admin-send, admin/send).
+- app/routers/admin_router.py
+  * Queued asynchronous send_email notifications when an admin approves or
+    revokes a clinician account.
+- .env
+  * Added SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, FROM_EMAIL placeholders.
+- tests/test_api.py
+  * Added test_11_smtp_notifications_on_rest_and_approval verifying SMTP
+    config fallback (empty SMTP_PORT/FROM_EMAIL) and email dispatch on admin
+    message and doctor approval.
+
+================================================================================
+SECTION 30: Platform Sender Header + Scan Upload & Review Email Alerts
+================================================================================
+- app/email_utils.py
+  * Formatted email From header as "DFU Analyser <from_email>" so all system
+    alerts appear from one common platform identity.
+- app/routers/visits_router.py
+  * Queued async send_email notifications when:
+    - A patient uploads a new wound scan (notifies assigned doctor).
+    - A doctor reviews a visit / confirms wound mask (notifies patient with
+      mask status, review status, and clinician notes).
+- tests/test_api.py
+  * Extended test_11_smtp_notifications_on_rest_and_approval to verify the
+    "DFU Analyser <...>" From header, upload alert to doctor, and review/mask
+    alert to patient.
+
+================================================================================
+SECTION 31: Role-Tailored HTML + Plain-Text Platform Email Templates
+================================================================================
+- app/email_utils.py
+  * Added build_platform_email() (responsive dark DFU Analyser HTML card + clean
+    plain-text fallback via MIMEMultipart("alternative")) with HTML escaping.
+  * Added send_role_message_email() with customized subjects, greetings, details,
+    and portal instructions for every role pair: Admin -> Doctor, Doctor -> Admin,
+    Doctor -> Patient, and Patient -> Doctor.
+- app/routers/ws_router.py & app/routers/messages_router.py
+  * Switched chat email alerts to shared send_role_message_email().
+- app/routers/admin_router.py & app/routers/visits_router.py
+  * Upgraded approval, revocation, scan upload, and scan review/mask-confirmed
+    alerts to structured build_platform_email() HTML + plain-text emails.
+- tests/test_api.py
+  * Updated test_11_smtp_notifications_on_rest_and_approval to decode multipart
+    MIME parts and verify role-specific copy for admin->doctor, scan review,
+    doctor->patient, and patient->doctor notifications.
+
+================================================================================
+SECTION 32: Sync DEPLOY.md with Multi-Admin, SMTP & Storage Architecture
+================================================================================
+- DEPLOY.md
+  * Added ADMIN_INVITE_KEY and SMTP_* configuration examples (plus Cloud Run
+    --set-env-vars entry).
+  * Added Section 8 documenting relational Postgres schema vs. persistent volume
+    / object storage (Cloudflare R2 / Supabase Storage) and scaling guidance.
+  * Updated Post-Deployment Verification Checklist (Section 9) for multi-admin,
+    admin-doctor verification chat, View License modal, and SMTP checks.
+
+================================================================================
+SECTION 33: Git Ignore Hardening for GitHub Repository Init
+================================================================================
+- .gitignore
+  * Added *.db, *.sqlite*, licenses/, *.pth, *.onnx, and *.onnx.data alongside
+    .env, .venv/, uploads/, and dfu_app.db so secrets, clinical data, and
+    large ML weight files (>100 MB) are excluded from GitHub commits.
+
+================================================================================
+SECTION 34: Rewrite README.md
+================================================================================
+- README.md
+  * Replaced outdated README with a clean, emoji-free, accurate overview
+    covering Phase 1/2 ML pipelines, Patient/Doctor/Admin portals, WebSocket
+    chat, SMTP alerts, local setup with .env, tests, and deployment pointer.
+
+================================================================================
+SECTION 35: Hosted Privacy Policy & Terms of Service Pages for Google OAuth
+================================================================================
+- static/privacy.html & static/terms.html
+  * Added standalone hosted legal pages styled in the DFU Analyser theme,
+    served directly at /privacy.html and /terms.html for Google Auth Platform
+    Branding verification.
+- static/js/components/AuthForm.jsx & static/index.html
+  * Linked /privacy.html and /terms.html in the homepage disclaimer footer and
+    bumped asset cache-buster to ?v=20261214d.
+- tests/test_api.py
+  * Added /privacy.html and /terms.html HTTP 200 checks in test_04.

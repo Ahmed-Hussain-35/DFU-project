@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — DFU Analyser</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css?v=20261214d">
+  <style>
+    .legal-wrap{max-width:860px;margin:40px auto;padding:0 22px 60px}
+    .legal-card{padding:32px 36px;line-height:1.7;color:var(--ink-dim);font-size:14.5px}
+    .legal-card h1{margin:0 0 6px;color:var(--ink);font-size:28px;font-weight:800;letter-spacing:-0.02em}
+    .legal-card h2{margin:26px 0 8px;color:var(--ink);font-size:17px;font-weight:700}
+    .legal-card p{margin:0 0 12px}
+    .legal-card ul{margin:6px 0 14px;padding-left:20px}
+    .legal-card li{margin-bottom:6px}
+    .legal-meta{font-size:12.5px;color:var(--teal);font-weight:600;margin-bottom:20px}
+    a.legal-link{color:var(--teal);text-decoration:none}
+    a.legal-link:hover{text-decoration:underline}
+  </style>
+</head>
+<body>
+  <header class="topnav">
+    <div class="topnav-inner">
+      <a class="nav-brand" href="/">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div class="brand-mark">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
+            </svg>
+          </div>
+          <div class="brand-stack">
+            <span class="brand-big">DFU</span>
+            <span class="brand-small">Analyser</span>
+          </div>
+        </div>
+        <span class="brand-badge">Legal</span>
+      </a>
+      <a class="ghost" href="/" style="text-decoration:none;padding:8px 14px;border-radius:99px;font-size:13px">Back to App</a>
+    </div>
+  </header>
+
+  <main class="legal-wrap">
+    <div class="card legal-card">
+      <h1>Privacy Policy</h1>
+      <div class="legal-meta">DFU Analyser Clinical AI Platform · Effective Date: December 14, 2026</div>
+
+      <p>
+        This Privacy Policy explains how <strong>DFU Analyser</strong> collects, uses, stores, and protects user information when you use our diabetic foot ulcer monitoring and clinician collaboration web application, including signing in with Google OAuth.
+      </p>
+
+      <h2>1. Information We Collect</h2>
+      <ul>
+        <li><strong>Google Sign-In Information:</strong> When you choose <em>Continue with Google</em>, we receive only your verified Google email address, display name, and email verification status from the Google Sign-In ID token. We do <strong>not</strong> request access to your Gmail inbox, Google Drive, Calendar, Contacts, or other Google Workspace data.</li>
+        <li><strong>Account &amp; Profile Details:</strong> Full name, email address, hashed password (for email/password accounts), account role (Patient, Clinician/Doctor, or Admin), and non-sequential system IDs (<code>PT-xxxxxxxx</code> or <code>DR-xxxxxxxx</code>).</li>
+        <li><strong>Clinician Verification Records:</strong> For doctor accounts, self-reported medical license number, state medical council name, specialty, and uploaded medical license certificate (JPG, PNG, WEBP, or PDF).</li>
+        <li><strong>Clinical Uploads &amp; Consultations:</strong> Wound photographs uploaded by patients, AI segmentation masks/overlays/metrics, patient symptom notes, clinician review notes, mask confirmation status, and real-time consultation messages.</li>
+      </ul>
+
+      <h2>2. How We Use Your Information</h2>
+      <ul>
+        <li>To authenticate your account via email/password or Google Sign-In and issue scoped session tokens.</li>
+        <li>To run automated diabetic foot ulcer segmentation, tissue mapping, Wagner grading, heuristic wound evaluation, and visit progression comparisons.</li>
+        <li>To connect patients with admin-verified clinicians for case review and direct consultation messaging.</li>
+        <li>To allow platform administrators to verify clinician credentials before doctors become selectable by patients.</li>
+        <li>To send transactional email notifications (new wound scans, scan reviews/mask confirmations, clinician verification updates, and unread chat alerts) when SMTP notifications are enabled.</li>
+      </ul>
+
+      <h2>3. Data Sharing &amp; Access Controls</h2>
+      <ul>
+        <li><strong>No Sale or Advertising Use:</strong> We never sell, rent, or share user data or clinical photos with advertisers, data brokers, or third-party marketing platforms.</li>
+        <li><strong>Role-Based Visibility:</strong> Patients can only access their own scans, history, and assigned clinician chat. Unverified clinicians cannot appear in patient selection lists. Switching clinicians restricts prior clinicians to read-only access of historical visits under their care and blocks access to future scans.</li>
+        <li><strong>Administrator Scope:</strong> Administrators access clinician license details solely for verification and compliance chat.</li>
+        <li><strong>Infrastructure Processors:</strong> Depending on deployment configuration, application data may reside on our configured database host (PostgreSQL/SQLite), file storage, and SMTP email relay solely to operate DFU Analyser.</li>
+      </ul>
+
+      <h2>4. Security &amp; Retention</h2>
+      <p>
+        Passwords are hashed using bcrypt, API/WebSocket routes enforce JWT authentication and ownership checks, and session tokens are kept in browser <code>sessionStorage</code> so signing out or closing the session clears local credentials. Data is retained as long as your account remains active or as required for clinical record continuity.
+      </p>
+
+      <h2>5. Your Rights &amp; Data Deletion Requests</h2>
+      <p>
+        You may review your uploaded history inside the application at any time. To request account updates, export, or deletion of your personal data and uploaded wound images, contact the platform administrator at
+        <a class="legal-link" href="mailto:dfuplatform.noreply@gmail.com">dfuplatform.noreply@gmail.com</a>.
+      </p>
+
+      <h2>6. Research &amp; Clinical Disclaimer</h2>
+      <p>
+        DFU Analyser is an educational and clinical research support tool and is not a certified standalone medical diagnostic device. Always consult a qualified healthcare professional for medical diagnosis or urgent wound care.
+      </p>
+
+      <p style="margin-top:24px;font-size:13px">
+        See also: <a class="legal-link" href="/terms.html">Terms of Service</a>
+      </p>
+    </div>
+  </main>
+</body>
+</html>
