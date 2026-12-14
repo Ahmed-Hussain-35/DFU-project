@@ -1,7 +1,7 @@
 """
 Phase 1 segmentation + infection pipeline (Low-RAM Persistent Session Engine).
 Includes 30-day erosion (healing) & dilation (worsening) simulation.
-100% full logic preserved with explicit memory deallocation prior to return.
+100% complete logic with Hugging Face auto-download and Method 1 memory cleanup.
 """
 import base64
 import gc
@@ -9,6 +9,7 @@ import os
 import cv2
 import numpy as np
 import onnxruntime as ort
+from huggingface_hub import hf_hub_download
 
 try:
     import ctypes
@@ -22,11 +23,32 @@ except Exception:
     def _trim_memory():
         gc.collect()
 
-MODEL_PATH = os.getenv("DFU_MODEL", "dfu_model1.onnx")
-if not os.path.exists(MODEL_PATH) and os.path.exists("ml_models/dfu_model1.onnx"):
-    MODEL_PATH = "ml_models/dfu_model1.onnx"
-elif not os.path.exists(MODEL_PATH) and os.path.exists("ml_model/dfu_model1.onnx"):
-    MODEL_PATH = "ml_model/dfu_model1.onnx"
+# =====================================================================
+# HUGGING FACE MODEL DOWNLOADER
+# =====================================================================
+HF_REPO_ID = os.getenv("HF_REPO_ID", "your-hf-username/your-hf-repo-name")
+HF_TOKEN = os.getenv("HF_TOKEN", None)
+
+def get_hf_model(filename: str) -> str:
+    # 1. Check local directories first
+    local_paths = [filename, f"ml_models/{filename}", f"ml model/{filename}"]
+    for p in local_paths:
+        if os.path.exists(p):
+            return p
+    # 2. Download .onnx and companion .data from Hugging Face
+    print(f"Downloading {filename} from HF repo {HF_REPO_ID}...")
+    try:
+        path = hf_hub_download(repo_id=HF_REPO_ID, filename=filename, token=HF_TOKEN)
+        try:
+            hf_hub_download(repo_id=HF_REPO_ID, filename=f"{filename}.data", token=HF_TOKEN)
+        except Exception:
+            pass
+        return path
+    except Exception as e:
+        print(f"Error downloading {filename} from HF: {e}")
+        return filename
+
+MODEL_PATH = os.getenv("DFU_MODEL", get_hf_model("dfu_model1.onnx"))
 
 MAX_IMAGE_DIM = 800
 INFER_SIZE    = 384
@@ -58,6 +80,9 @@ def _get_session():
     return _sess, _in_name
 
 def _constrain_size(image):
+    # Ensure image is valid uint8 RGB
+    if image.dtype != np.uint8:
+        image = np.clip(image, 0, 255).astype(np.uint8)
     h, w = image.shape[:2]
     if max(h, w) > MAX_IMAGE_DIM:
         scale = MAX_IMAGE_DIM / float(max(h, w))
@@ -306,6 +331,7 @@ def get_progression_alert(change_pct, decision):
 # 4. OVERLAYS & BASE64 ENCODING
 # =====================================================================
 def _b64_img(rgb):
+    rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
     ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
     res = "data:image/jpeg;base64," + base64.b64encode(buf).decode()
     del buf
@@ -436,7 +462,7 @@ def simulate_progression(image):
     payload["healing_alert"] = get_progression_alert(final_heal_change, decision)
     payload["worsening_alert"] = get_progression_alert(final_worse_change, decision)
     
-    # Clean memory using Method 1
+    # Method 1 memory cleanup
     del mask, image, feats, infection, wagner, decision
     _trim_memory()
     
@@ -463,6 +489,7 @@ def analyze(image):
         "images": {"overlay": overlay, "boundary": boundary, "mask": mask_png},
     }
     
+    # Method 1 memory cleanup
     del image, mask, feats, infection, wagner, overlay, boundary, mask_png
     _trim_memory()
     

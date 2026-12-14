@@ -1,14 +1,8 @@
-
-
-
-
-
-
 """
 Phase 2 pipeline — Low-RAM Multi-Model Production Engine.
 Preserves 100% of the Colab clinical logic, tissue segmentation,
 4 overlay generators, and the Two-Visit Progression Verdict Engine.
-100% full logic preserved with explicit memory deallocation prior to return.
+100% complete logic with Hugging Face auto-download and Method 1 memory cleanup.
 """
 import base64
 import gc
@@ -16,6 +10,7 @@ import os
 import cv2
 import numpy as np
 import onnxruntime as ort
+from huggingface_hub import hf_hub_download
 
 try:
     import ctypes
@@ -29,15 +24,34 @@ except Exception:
     def _trim_memory():
         gc.collect()
 
-def _find_model(env_name, default_path, fallback_path):
-    path = os.getenv(env_name, default_path)
-    if not os.path.exists(path) and os.path.exists(fallback_path):
-        return fallback_path
-    return path
+# =====================================================================
+# HUGGING FACE MODEL DOWNLOADER
+# =====================================================================
+HF_REPO_ID = os.getenv("HF_REPO_ID", "your-hf-username/your-hf-repo-name")
+HF_TOKEN = os.getenv("HF_TOKEN", None)
 
-ULCER_MODEL  = _find_model("ULCER_MODEL", "ml_models/dfu_model1.onnx", "ml_model/dfu_model1.onnx")
-TISSUE_MODEL = _find_model("TISSUE_MODEL", "ml_models/tissue_model.onnx", "ml_model/tissue_model.onnx")
-WAGNER_MODEL = _find_model("WAGNER_MODEL", "ml_models/wagner_model.onnx", "ml_model/wagner_model.onnx")
+def get_hf_model(filename: str) -> str:
+    # 1. Check local directories first
+    local_paths = [filename, f"ml_models/{filename}", f"ml model/{filename}"]
+    for p in local_paths:
+        if os.path.exists(p):
+            return p
+    # 2. Download .onnx and companion .data from Hugging Face
+    print(f"Downloading {filename} from HF repo {HF_REPO_ID}...")
+    try:
+        path = hf_hub_download(repo_id=HF_REPO_ID, filename=filename, token=HF_TOKEN)
+        try:
+            hf_hub_download(repo_id=HF_REPO_ID, filename=f"{filename}.data", token=HF_TOKEN)
+        except Exception:
+            pass
+        return path
+    except Exception as e:
+        print(f"Error downloading {filename} from HF: {e}")
+        return filename
+
+ULCER_MODEL  = os.getenv("ULCER_MODEL", get_hf_model("dfu_model1.onnx"))
+TISSUE_MODEL = os.getenv("TISSUE_MODEL", get_hf_model("tissue_model.onnx"))
+WAGNER_MODEL = os.getenv("WAGNER_MODEL", get_hf_model("wagner_model.onnx"))
 
 MAX_IMAGE_DIM = 800
 ULCER_SIZE   = 384
@@ -69,6 +83,8 @@ def _get_sess(model_path):
     return _sessions[model_path]
 
 def _constrain_size(image):
+    if image.dtype != np.uint8:
+        image = np.clip(image, 0, 255).astype(np.uint8)
     h, w = image.shape[:2]
     if max(h, w) > MAX_IMAGE_DIM:
         scale = MAX_IMAGE_DIM / float(max(h, w))
@@ -239,6 +255,7 @@ def _compute_severity(image, ulcer_mask, tissue_pred):
     }
 
 def _b64_img(rgb):
+    rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
     ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
     res = "data:image/jpeg;base64," + base64.b64encode(buf).decode()
     del buf
@@ -298,7 +315,7 @@ def analyze(image):
         "images": {"overlay": overlay, "boundary": boundary, "mask": mask_png, "tissue": tissue_png},
     }
     
-    # Clean memory using Method 1
+    # Method 1 memory cleanup
     del image, ulcer_mask, tissue_pred, infection, wagner, overlay, boundary, mask_png, tissue_png
     _trim_memory()
     
