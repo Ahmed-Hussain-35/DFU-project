@@ -1,7 +1,8 @@
+# app/routers/visits.py
 """
 Visits router — handles uploads (Phase 1 / Phase 2 / both), history,
 individual visit fetch, doctor review, progression simulation, and comparison.
-Merged with Cloudinary storage + Neon PostgreSQL + SMTP email background notifications.
+Merged with Cloudinary storage + Neon PostgreSQL + SMTP notifications.
 """
 import base64
 import ctypes
@@ -64,7 +65,7 @@ os.makedirs(ARTIFACT_DIR, exist_ok=True)
 
 
 def _trim_memory():
-    """Forces Python and libc heap allocator to release unused RAM immediately."""
+    """Forces Python and glibc to immediately release unused RAM."""
     gc.collect()
     try:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
@@ -104,13 +105,11 @@ def _save_artifact_b64(
     if not data_uri:
         return None
 
-    # 1. Try Cloudinary first
     if upload_base64_image:
         url = upload_base64_image(data_uri, folder="dfu_artifacts")
         if url:
             return url
 
-    # 2. Local Fallback
     try:
         _, b64_part = (
             data_uri.split(",", 1) if "," in data_uri else ("", data_uri)
@@ -155,7 +154,7 @@ def _load_artifact_b64(stored: Optional[str]) -> Optional[str]:
 
 
 def _save_upload(raw_bytes: bytes, ext: str = ".jpg") -> str:
-    """Uploads original wound image to Cloudinary (using direct bytes to save RAM). Falls back to local disk."""
+    """Uploads original wound image to Cloudinary. Falls back to local disk."""
     if upload_image_bytes:
         url = upload_image_bytes(raw_bytes, folder="dfu_originals")
         if url:
@@ -166,7 +165,6 @@ def _save_upload(raw_bytes: bytes, ext: str = ".jpg") -> str:
         if url:
             return url
 
-    # Local fallback
     name = f"{uuid.uuid4().hex}{ext}"
     path = os.path.join(UPLOAD_DIR, name)
     with open(path, "wb") as f:
@@ -232,9 +230,7 @@ def _visit_to_dict(v: Visit, include_images: bool = True):
                 p1_wagner = {
                     "grade": 0,
                     "title": "Grade 0 — Pre-ulcer / At Risk",
-                    "description": (
-                        "No active ulcer detected. Preventive care recommended."
-                    ),
+                    "description": "No active ulcer detected. Preventive care recommended.",
                     "color": "#2ecc71",
                     "confidence": 100.0,
                 }
@@ -242,9 +238,7 @@ def _visit_to_dict(v: Visit, include_images: bool = True):
                 p1_wagner = {
                     "grade": 5,
                     "title": "Grade 5 — Extensive Gangrene",
-                    "description": (
-                        "Critical: extensive necrosis. Possible major amputation."
-                    ),
+                    "description": "Critical: extensive necrosis. Possible major amputation.",
                     "color": "#111111",
                     "confidence": 100.0,
                 }
@@ -252,9 +246,7 @@ def _visit_to_dict(v: Visit, include_images: bool = True):
                 p1_wagner = {
                     "grade": 4,
                     "title": "Grade 4 — Localized Gangrene",
-                    "description": (
-                        "Severe: localized necrosis. Surgical debridement needed."
-                    ),
+                    "description": "Severe: localized necrosis. Surgical debridement needed.",
                     "color": "#c0392b",
                     "confidence": 100.0,
                 }
@@ -262,9 +254,7 @@ def _visit_to_dict(v: Visit, include_images: bool = True):
                 p1_wagner = {
                     "grade": 3,
                     "title": "Grade 3 — Deep Ulcer + Abscess",
-                    "description": (
-                        "Deep infection with abscess. Aggressive treatment needed."
-                    ),
+                    "description": "Deep infection with abscess. Aggressive treatment needed.",
                     "color": "#d35400",
                     "confidence": 100.0,
                 }
@@ -272,9 +262,7 @@ def _visit_to_dict(v: Visit, include_images: bool = True):
                 p1_wagner = {
                     "grade": 2,
                     "title": "Grade 2 — Deep Ulcer",
-                    "description": (
-                        "Ulcer extends to deeper tissues. Medical attention needed."
-                    ),
+                    "description": "Ulcer extends to deeper tissues. Medical attention needed.",
                     "color": "#e67e22",
                     "confidence": 100.0,
                 }
@@ -290,9 +278,7 @@ def _visit_to_dict(v: Visit, include_images: bool = True):
                 p1_wagner = {
                     "grade": 0,
                     "title": "Grade 0 — Pre-ulcer",
-                    "description": (
-                        "No active ulcer. Maintain preventive care."
-                    ),
+                    "description": "No active ulcer. Maintain preventive care.",
                     "color": "#2ecc71",
                     "confidence": 100.0,
                 }
@@ -374,7 +360,7 @@ async def upload_visit(
     except Exception:
         raise HTTPException(400, "Could not read image")
 
-    # Flexible checkbox & multi-select parsing
+    # Flexible parsing for single/multiple checkboxes or strings
     wanted = set()
     if phases:
         if isinstance(phases, list):
@@ -390,7 +376,7 @@ async def upload_visit(
     if not wanted:
         wanted = {"phase1", "phase2"}
 
-    print(f"📋 Requested Pipelines: {wanted}")
+    print(f"📋 Running pipelines: {wanted}")
 
     p1_res = p2_res = None
     errors = []
@@ -399,9 +385,9 @@ async def upload_visit(
         try:
             print("🚀 Executing Phase 1 (Heuristic Engine)...")
             p1_res = await run_in_threadpool(phase1.analyze, image)
-            print("✅ Phase 1 Succeeded!")
+            print("✅ Phase 1 Complete!")
         except Exception as e:
-            print("❌ Phase 1 Error:")
+            print(f"❌ Phase 1 Error: {e}")
             traceback.print_exc()
             errors.append(f"Phase 1 failed: {e}")
 
@@ -409,9 +395,9 @@ async def upload_visit(
         try:
             print("🚀 Executing Phase 2 (ML Pipeline)...")
             p2_res = await run_in_threadpool(phase2.analyze, image)
-            print("✅ Phase 2 Succeeded!")
+            print("✅ Phase 2 Complete!")
         except Exception as e:
-            print("❌ Phase 2 Error:")
+            print(f"❌ Phase 2 Error: {e}")
             traceback.print_exc()
             errors.append(f"Phase 2 failed: {e}")
 
@@ -420,7 +406,7 @@ async def upload_visit(
         _trim_memory()
         raise HTTPException(500, "; ".join(errors) or "Analysis failed on both engines")
 
-    # Upload original image to Cloudinary & get secure URL
+    # Upload original image
     uploaded_url = _save_upload(raw)
 
     visit = Visit(
@@ -469,7 +455,7 @@ async def upload_visit(
     db.commit()
     db.refresh(visit)
 
-    # Save overlay/mask URLs to Cloudinary and store links in Neon
+    # Save overlay/mask URLs to Cloudinary and store in Neon
     imgs = VisitImage(visit_id=visit.id)
     if p1_res:
         imgs.overlay_b64 = _save_artifact_b64(
@@ -500,7 +486,7 @@ async def upload_visit(
     db.commit()
     db.refresh(visit)
 
-    # Email notification to assigned doctor
+    # Email notification to doctor
     if visit.doctor_id:
         doc = db.query(Doctor).filter(Doctor.id == visit.doctor_id).first()
         if doc and doc.user and doc.user.email:
@@ -549,7 +535,6 @@ async def upload_visit(
     if errors:
         out["partial_errors"] = errors
 
-    # Clean up heavy memory objects
     del raw, image, p1_res, p2_res
     _trim_memory()
 
@@ -877,7 +862,6 @@ def review_visit(
     db.commit()
     db.refresh(v)
 
-    # Email notification to patient upon review
     if v.patient and v.patient.user and v.patient.user.email:
         mask_label = (
             "Approved / Confirmed"
@@ -1073,8 +1057,6 @@ def compare_visits(
             "detail": "Phase 1 rule-based comparison.",
         },
     }
-
-
 
 
 # """
