@@ -1,0 +1,14 @@
+.env
+.env.*
+.venv/
+app/venv/
+__pycache__/
+*/__pycache__/
+*.pyc
+*.db
+uploads/
+licenses/
+tests/
+.git/
+legacy_main.py
+CHANGES_LOG.txt

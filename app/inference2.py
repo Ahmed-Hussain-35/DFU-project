@@ -54,7 +54,13 @@ def _ensure_loaded():
         m.eval()
         return m
 
-    _ulcer_model  = _load_seg(ULCER_MODEL, 1)
+    # Reuse Phase 1 ulcer model if both point to the same PyTorch checkpoint
+    from . import inference as _p1
+    if _p1._BACKEND == "torch" and os.path.abspath(_p1.MODEL_PATH) == os.path.abspath(ULCER_MODEL):
+        _p1._ensure_loaded()
+        _ulcer_model = _p1._model
+    else:
+        _ulcer_model = _load_seg(ULCER_MODEL, 1)
     _tissue_model = _load_seg(TISSUE_MODEL, NUM_TISSUE)
 
     _wagner_model = timm.create_model("efficientnet_b4", pretrained=False,
@@ -408,3 +414,4 @@ def compare_visits(old_data, new_data):
         "verdict": verdict
     }
 
+ 

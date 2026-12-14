@@ -7,8 +7,14 @@ __pycache__/
 .vscode/
 .idea/
 
-best_model.pth
+# Local databases & user-uploaded files (never commit private clinical data)
+*.db
+*.sqlite*
 dfu_app.db
 uploads/
+licenses/
 
-ml model/
+# Large ML weights (exceed GitHub 100 MB limit — upload to GitHub Releases)
+*.pth
+*.onnx
+*.onnx.data

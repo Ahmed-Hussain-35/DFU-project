@@ -3,13 +3,19 @@ Database models for the DFU clinical platform.
 SQLite by default (zero setup) — swap DATABASE_URL for Postgres later with no code changes.
 """
 from datetime import datetime
+import os, uuid
 from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, Text, Boolean
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
-import os
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./dfu_app.db")
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if "sqlite" in DATABASE_URL else {})
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False} if "sqlite" in DATABASE_URL else {},
+    pool_pre_ping=True,
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -27,9 +33,18 @@ class User(Base):
     doctor_profile = relationship("Doctor", back_populates="user", uselist=False)
 
 
+def _gen_doctor_pid() -> str:
+    return "DR-" + uuid.uuid4().hex[:8]
+
+
+def _gen_patient_pid() -> str:
+    return "PT-" + uuid.uuid4().hex[:8]
+
+
 class Doctor(Base):
     __tablename__ = "doctors"
     id = Column(Integer, primary_key=True, index=True)
+    public_id = Column(String, unique=True, index=True, nullable=True, default=_gen_doctor_pid)
     user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False)
     specialty = Column(String, default="General")
     license_number = Column(String, nullable=True)
@@ -44,8 +59,10 @@ class Doctor(Base):
 class Patient(Base):
     __tablename__ = "patients"
     id = Column(Integer, primary_key=True, index=True)
+    public_id = Column(String, unique=True, index=True, nullable=True, default=_gen_patient_pid)
     user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False)
     assigned_doctor_id = Column(Integer, ForeignKey("doctors.id"), nullable=True)
+    assigned_at = Column(DateTime, nullable=True, default=datetime.utcnow)
     date_of_birth = Column(String, nullable=True)
     diabetes_type = Column(String, nullable=True)
 
@@ -60,6 +77,7 @@ class Visit(Base):
     id = Column(Integer, primary_key=True, index=True)
     public_id = Column(String, unique=True, index=True, nullable=False)
     patient_id = Column(Integer, ForeignKey("patients.id"), nullable=False)
+    doctor_id = Column(Integer, ForeignKey("doctors.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     image_path = Column(String, nullable=False)
@@ -128,13 +146,31 @@ class Message(Base):
     receiver_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     content = Column(Text, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+    read_at = Column(DateTime, nullable=True)
 
 
 def init_db():
     Base.metadata.create_all(bind=engine)
-    # Lightweight in-place migration for SQLite: add any missing Phase 2 columns.
+    # Lightweight in-place migration for SQLite: add any missing Phase 2 / public_id columns.
     if "sqlite" in DATABASE_URL:
         _sqlite_migrate()
+    _backfill_public_ids()
+
+
+def _backfill_public_ids():
+    db = SessionLocal()
+    try:
+        changed = False
+        for d in db.query(Doctor).filter(Doctor.public_id.is_(None)).all():
+            d.public_id = _gen_doctor_pid()
+            changed = True
+        for p in db.query(Patient).filter(Patient.public_id.is_(None)).all():
+            p.public_id = _gen_patient_pid()
+            changed = True
+        if changed:
+            db.commit()
+    finally:
+        db.close()
 
 
 def _sqlite_migrate():
@@ -148,7 +184,11 @@ def _sqlite_migrate():
                 if col_name not in existing:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
 
+    add_cols("doctors", {"public_id": "TEXT"})
+    add_cols("patients", {"public_id": "TEXT", "assigned_at": "DATETIME"})
+
     add_cols("visits", {
+        "doctor_id": "INTEGER",
         "phases_run": "TEXT DEFAULT 'phase1'",
         "p2_coverage_pct": "FLOAT",
         "p2_infection_score": "FLOAT",
@@ -169,6 +209,14 @@ def _sqlite_migrate():
         "p2_mask_b64": "TEXT",
         "p2_tissue_b64": "TEXT",
     })
+    add_cols("messages", {
+        "read_at": "DATETIME",
+    })
+    with engine.begin() as conn:
+        conn.execute(text(
+            "UPDATE visits SET doctor_id = (SELECT assigned_doctor_id FROM patients WHERE patients.id = visits.patient_id) "
+            "WHERE doctor_id IS NULL"
+        ))
 
 
 def get_db():

@@ -2,18 +2,23 @@
 Visits router — handles uploads (Phase 1 / Phase 2 / both), history,
 individual visit fetch, doctor review, progression simulation, and comparison.
 """
-import os, json, uuid
+import os, json, uuid, base64
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Union
+import cv2
 import numpy as np
 from PIL import Image
 import io
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, UploadFile, File, Form, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from ..models import get_db, Visit, VisitImage, Patient, User
+from ..models import get_db, Visit, VisitImage, Patient, Doctor, User, Message
+from ..email_utils import send_email, build_platform_email
 try:
     from ..auth import get_current_user, require_role
 except ImportError:
@@ -24,7 +29,93 @@ from .. import inference2 as phase2
 
 router = APIRouter(prefix="/visits", tags=["visits"])
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "uploads")
+ARTIFACT_DIR = os.getenv("ARTIFACT_DIR", os.path.join(UPLOAD_DIR, "artifacts"))
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(ARTIFACT_DIR, exist_ok=True)
+
+
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    if not dt:
+        return None
+    s = dt.isoformat()
+    return s if (s.endswith("Z") or "+" in s) else s + "Z"
+
+
+def _find_patient(db: Session, ref: Union[int, str]) -> Optional[Patient]:
+    ref_str = str(ref).strip()
+    p = db.query(Patient).filter(Patient.public_id == ref_str).first()
+    if not p and ref_str.isdigit():
+        p = db.query(Patient).filter(Patient.id == int(ref_str)).first()
+    return p
+
+
+def _find_visit(db: Session, visit_ref: Union[int, str]) -> Optional[Visit]:
+    ref_str = str(visit_ref).strip()
+    v = db.query(Visit).filter(Visit.public_id == ref_str).first()
+    if v:
+        return v
+    if ref_str.isdigit():
+        return db.query(Visit).filter(Visit.id == int(ref_str)).first()
+    return None
+
+
+def _save_artifact_b64(public_id: str, kind: str, data_uri: Optional[str]) -> Optional[str]:
+    """Decode a base64 image data URI and store compressed WebP on disk, returning 'path:<filepath>'."""
+    if not data_uri or not data_uri.startswith("data:"):
+        return data_uri
+    try:
+        _, b64_part = data_uri.split(",", 1)
+        raw = base64.b64decode(b64_part)
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is not None:
+            ok, webp = cv2.imencode(".webp", img, [cv2.IMWRITE_WEBP_QUALITY, 85])
+            if ok:
+                path = os.path.join(ARTIFACT_DIR, f"{public_id}_{kind}.webp")
+                with open(path, "wb") as f:
+                    f.write(webp.tobytes())
+                return f"path:{path}"
+        path = os.path.join(ARTIFACT_DIR, f"{public_id}_{kind}.png")
+        with open(path, "wb") as f:
+            f.write(raw)
+        return f"path:{path}"
+    except Exception:
+        return data_uri
+
+
+def _load_artifact_b64(stored: Optional[str]) -> Optional[str]:
+    if not stored:
+        return None
+    if stored.startswith("path:"):
+        path = stored[5:]
+        if not os.path.exists(path):
+            return None
+        ext = os.path.splitext(path)[1].lower().lstrip(".") or "png"
+        mime = "image/webp" if ext == "webp" else "image/png"
+        with open(path, "rb") as f:
+            return f"data:{mime};base64," + base64.b64encode(f.read()).decode()
+    return stored
+
+
+def _authorize_visit_access(v: Visit, user: User, write: bool = False):
+    if user.role == "patient":
+        if not user.patient_profile or v.patient_id != user.patient_profile.id:
+            raise HTTPException(403, "Not authorized to access this visit")
+    elif user.role == "doctor":
+        doc = user.doctor_profile
+        if not doc or not doc.is_verified:
+            raise HTTPException(403, "Not authorized to access this visit")
+        is_assigned = (v.patient.assigned_doctor_id == doc.id)
+        if write:
+            if not is_assigned:
+                raise HTTPException(403, "Patient reassigned to another clinician — visit is read-only")
+        else:
+            is_historical = (v.doctor_id == doc.id or v.reviewed_by_id == user.id)
+            if not is_assigned and not is_historical:
+                raise HTTPException(403, "Not authorized to access this visit")
+    else:
+        raise HTTPException(403, "Not authorized")
 
 
 def _load_image(raw_bytes) -> np.ndarray:
@@ -39,7 +130,7 @@ def _save_upload(raw_bytes, ext=".jpg") -> str:
 
 def _visit_to_dict(v: Visit, include_images=True):
     d = {
-        "visit_id": v.id, "public_id": v.public_id, "created_at": v.created_at.isoformat(),
+        "visit_id": v.id, "public_id": v.public_id, "created_at": _iso_utc(v.created_at),
         "phases_run": v.phases_run or "phase1", "patient_notes": v.patient_notes,
         "doctor_notes": v.doctor_notes, "review_status": v.review_status,
         "mask_confirmed": v.mask_confirmed,
@@ -100,7 +191,11 @@ def _visit_to_dict(v: Visit, include_images=True):
             "wagner": p1_wagner,
         }
         if include_images and v.images:
-            d["phase1"]["images"] = {"overlay": v.images.overlay_b64, "boundary": v.images.boundary_b64, "mask": v.images.mask_b64}
+            d["phase1"]["images"] = {
+                "overlay": _load_artifact_b64(v.images.overlay_b64),
+                "boundary": _load_artifact_b64(v.images.boundary_b64),
+                "mask": _load_artifact_b64(v.images.mask_b64),
+            }
             
     if getattr(v, "p2_coverage_pct", None) is not None:
         p2_feats = json.loads(v.p2_features_json) if v.p2_features_json else {}
@@ -114,8 +209,12 @@ def _visit_to_dict(v: Visit, include_images=True):
                        "title": v.p2_wagner_title, "description": v.p2_wagner_description, "color": v.p2_wagner_color},
         }
         if include_images and v.images:
-            d["phase2"]["images"] = {"overlay": v.images.p2_overlay_b64, "boundary": v.images.p2_boundary_b64,
-                                     "mask": v.images.p2_mask_b64, "tissue": v.images.p2_tissue_b64}
+            d["phase2"]["images"] = {
+                "overlay": _load_artifact_b64(v.images.p2_overlay_b64),
+                "boundary": _load_artifact_b64(v.images.p2_boundary_b64),
+                "mask": _load_artifact_b64(v.images.p2_mask_b64),
+                "tissue": _load_artifact_b64(v.images.p2_tissue_b64),
+            }
     return d
 
 
@@ -123,10 +222,12 @@ def _visit_to_dict(v: Visit, include_images=True):
 # UPLOAD
 # =====================================================================
 @router.post("/upload")
-async def upload_visit(file: UploadFile = File(...), notes: str = Form(""), phases: str = Form("phase1"),
+async def upload_visit(background_tasks: BackgroundTasks, file: UploadFile = File(...), notes: str = Form(""), phases: str = Form("phase1"),
                        user: User = Depends(require_role("patient")), db: Session = Depends(get_db)):
     if not user.patient_profile: raise HTTPException(400, "Patient profile missing")
     raw = await file.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(400, "Image file too large (max 15 MB)")
     try: image = _load_image(raw)
     except Exception: raise HTTPException(400, "Could not read image")
 
@@ -135,15 +236,16 @@ async def upload_visit(file: UploadFile = File(...), notes: str = Form(""), phas
     errors = []
 
     if "phase1" in wanted:
-        try: p1_res = phase1.analyze(image)
+        try: p1_res = await run_in_threadpool(phase1.analyze, image)
         except Exception as e: errors.append(f"Phase 1 failed: {e}")
     if "phase2" in wanted:
-        try: p2_res = phase2.analyze(image)
+        try: p2_res = await run_in_threadpool(phase2.analyze, image)
         except Exception as e: errors.append(f"Phase 2 failed: {e}")
 
     if not p1_res and not p2_res: raise HTTPException(500, "; ".join(errors) or "Analysis failed")
 
     visit = Visit(public_id=uuid.uuid4().hex[:8], patient_id=user.patient_profile.id,
+                  doctor_id=user.patient_profile.assigned_doctor_id,
                   image_path=_save_upload(raw), patient_notes=notes, phases_run=",".join(sorted(wanted)))
 
     if p1_res:
@@ -160,17 +262,52 @@ async def upload_visit(file: UploadFile = File(...), notes: str = Form(""), phas
         w = p2_res["wagner"]
         visit.p2_wagner_grade = w["grade"]; visit.p2_wagner_confidence = w["confidence"]; visit.p2_wagner_title = w["title"]
         visit.p2_wagner_description = w["description"]; visit.p2_wagner_color = w["color"]
-        if visit.image_quality_ok is None: visit.image_quality_ok = True; visit.image_quality_warnings = json.dumps([])
+        if not p1_res:
+            q_ok, q_warn = phase1.check_image_quality(image)
+            visit.image_quality_ok = q_ok
+            visit.image_quality_warnings = json.dumps(q_warn)
 
     db.add(visit); db.commit(); db.refresh(visit)
     imgs = VisitImage(visit_id=visit.id)
     if p1_res:
-        imgs.overlay_b64 = p1_res["images"]["overlay"]; imgs.boundary_b64 = p1_res["images"]["boundary"]; imgs.mask_b64 = p1_res["images"]["mask"]
+        imgs.overlay_b64 = _save_artifact_b64(visit.public_id, "p1_overlay", p1_res["images"]["overlay"])
+        imgs.boundary_b64 = _save_artifact_b64(visit.public_id, "p1_boundary", p1_res["images"]["boundary"])
+        imgs.mask_b64 = _save_artifact_b64(visit.public_id, "p1_mask", p1_res["images"]["mask"])
     if p2_res:
-        imgs.p2_overlay_b64 = p2_res["images"]["overlay"]; imgs.p2_boundary_b64 = p2_res["images"]["boundary"]
-        imgs.p2_mask_b64 = p2_res["images"]["mask"]; imgs.p2_tissue_b64 = p2_res["images"]["tissue"]
+        imgs.p2_overlay_b64 = _save_artifact_b64(visit.public_id, "p2_overlay", p2_res["images"]["overlay"])
+        imgs.p2_boundary_b64 = _save_artifact_b64(visit.public_id, "p2_boundary", p2_res["images"]["boundary"])
+        imgs.p2_mask_b64 = _save_artifact_b64(visit.public_id, "p2_mask", p2_res["images"]["mask"])
+        imgs.p2_tissue_b64 = _save_artifact_b64(visit.public_id, "p2_tissue", p2_res["images"]["tissue"])
 
     db.add(imgs); db.commit(); db.refresh(visit)
+    if visit.doctor_id:
+        doc = db.query(Doctor).filter(Doctor.id == visit.doctor_id).first()
+        if doc and doc.user and doc.user.email:
+            sev = visit.p2_severity_label or visit.severity_label or "Ready for review"
+            cov = visit.p2_coverage_pct if visit.p2_coverage_pct is not None else visit.coverage_pct
+            details = [
+                ("Patient", user.full_name),
+                ("Scan ID", f"#{visit.public_id}"),
+                ("AI Severity", str(sev)),
+            ]
+            if cov is not None:
+                details.append(("Wound Coverage", f"{cov:.2f}%"))
+            plain, html_body = build_platform_email(
+                title="New Patient Wound Scan Uploaded",
+                greeting=f"Hello Dr. {doc.user.full_name},",
+                intro=f"Your patient {user.full_name} uploaded a new diabetic foot ulcer photograph for clinical evaluation.",
+                details=details,
+                quote_label="Patient Notes" if notes else None,
+                quote_text=notes or None,
+                action_note=f"Next step: Open your Clinician Portal -> Queue and review Case #{visit.public_id}.",
+            )
+            background_tasks.add_task(
+                send_email,
+                doc.user.email,
+                f"New Wound Scan (#{visit.public_id}) from {user.full_name} - DFU Analyser",
+                plain,
+                html_body,
+            )
     out = _visit_to_dict(visit)
     if errors: out["partial_errors"] = errors
     return out
@@ -180,29 +317,146 @@ async def upload_visit(file: UploadFile = File(...), notes: str = Form(""), phas
 # HISTORY & FETCH
 # =====================================================================
 @router.get("/history")
-def my_history(user: User = Depends(require_role("patient")), db: Session = Depends(get_db)):
+def my_history(limit: int = 50, offset: int = 0, user: User = Depends(require_role("patient")), db: Session = Depends(get_db)):
     if not user.patient_profile: return []
-    rows = db.query(Visit).filter(Visit.patient_id == user.patient_profile.id).order_by(Visit.created_at.desc()).all()
-    return [{"visit_id": v.id, "created_at": v.created_at.isoformat(), "phases_run": v.phases_run or "phase1",
+    limit = max(1, min(limit, 100))
+    rows = (db.query(Visit)
+            .filter(Visit.patient_id == user.patient_profile.id)
+            .order_by(Visit.created_at.desc())
+            .offset(max(0, offset)).limit(limit).all())
+    return [{"visit_id": v.id, "public_id": v.public_id, "created_at": _iso_utc(v.created_at), "phases_run": v.phases_run or "phase1",
              "coverage_pct": v.coverage_pct if v.coverage_pct is not None else v.p2_coverage_pct,
              "severity_label": v.severity_label or v.p2_severity_label, "review_status": v.review_status} for v in rows]
 
-@router.get("/doctor/my-patients")
-def doctor_patient_visits(user: User = Depends(require_role("doctor")), db: Session = Depends(get_db)):
+@router.get("/doctor/patients")
+def doctor_assigned_patients(limit: int = 100, offset: int = 0, user: User = Depends(require_role("doctor")), db: Session = Depends(get_db)):
+    """All patients currently assigned to this doctor OR with prior visits/chats, sorted LIFO (latest activity first)."""
     if not user.doctor_profile: return []
-    rows = db.query(Visit).join(Patient, Visit.patient_id == Patient.id).filter(Patient.assigned_doctor_id == user.doctor_profile.id).order_by(Visit.created_at.desc()).all()
-    return [{"visit_id": v.id, "created_at": v.created_at.isoformat(), "phases_run": v.phases_run or "phase1",
-             "coverage_pct": v.coverage_pct if v.coverage_pct is not None else v.p2_coverage_pct,
-             "severity_label": v.severity_label or v.p2_severity_label, "review_status": v.review_status,
-             "patient_name": v.patient.user.full_name, "patient_id": v.patient_id} for v in rows]
+    doc = user.doctor_profile
+    limit = max(1, min(limit, 200))
 
-@router.get("/{visit_id}")
-def get_visit(visit_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    v = db.query(Visit).filter(Visit.id == visit_id).first()
+    hist_visit_pids = {
+        r[0] for r in db.query(Visit.patient_id).filter(
+            or_(Visit.doctor_id == doc.id, Visit.reviewed_by_id == user.id)
+        ).distinct().all()
+    }
+    msg_uids = set()
+    for s_id, r_id in db.query(Message.sender_id, Message.receiver_id).filter(
+        or_(Message.sender_id == user.id, Message.receiver_id == user.id)
+    ).all():
+        msg_uids.add(r_id if s_id == user.id else s_id)
+
+    pts = (db.query(Patient)
+           .filter(or_(
+               Patient.assigned_doctor_id == doc.id,
+               Patient.id.in_(hist_visit_pids) if hist_visit_pids else False,
+               Patient.user_id.in_(msg_uids) if msg_uids else False,
+           ))
+           .all())
+
+    items = []
+    for p in pts:
+        is_active = (p.assigned_doctor_id == doc.id)
+        vis_visits = list(p.visits) if is_active else [
+            v for v in p.visits if (v.doctor_id == doc.id or v.reviewed_by_id == user.id)
+        ]
+        vis_visits.sort(key=lambda v: v.created_at, reverse=True)
+        latest_v = vis_visits[0] if vis_visits else None
+        latest_v_dt = latest_v.created_at if latest_v else None
+        assign_dt = p.assigned_at or p.user.created_at
+        activity_candidates = [d for d in (latest_v_dt, assign_dt if is_active else None, p.user.created_at) if d is not None]
+        anchor_dt = max(activity_candidates) if activity_candidates else datetime.utcnow()
+        pending_cnt = sum(1 for v in vis_visits if v.review_status == "pending")
+        items.append((anchor_dt, {
+            "patient_id": p.public_id or str(p.id),
+            "patient_user_id": p.user_id,
+            "patient_name": p.user.full_name,
+            "email": p.user.email,
+            "visit_count": len(vis_visits),
+            "pending_count": pending_cnt,
+            "is_active_assignment": is_active,
+            "assigned_at": _iso_utc(assign_dt),
+            "latest_visit_at": _iso_utc(latest_v_dt),
+            "latest_activity_at": _iso_utc(anchor_dt),
+            "latest_visit": ({
+                "visit_id": latest_v.id,
+                "public_id": latest_v.public_id,
+                "created_at": _iso_utc(latest_v.created_at),
+                "coverage_pct": latest_v.coverage_pct if latest_v.coverage_pct is not None else latest_v.p2_coverage_pct,
+                "severity_label": latest_v.severity_label or latest_v.p2_severity_label,
+                "review_status": latest_v.review_status,
+            } if latest_v else None),
+        }))
+
+    items.sort(key=lambda pair: pair[0], reverse=True)
+    off = max(0, offset)
+    return [row for _, row in items[off:off + limit]]
+
+@router.get("/doctor/unassigned-patients")
+def doctor_unassigned_patients(user: User = Depends(require_role("doctor")), db: Session = Depends(get_db)):
+    doc = user.doctor_profile
+    if not doc or not doc.is_verified:
+        raise HTTPException(403, "Verified doctor account required")
+    pts = db.query(Patient).filter(Patient.assigned_doctor_id.is_(None)).order_by(Patient.id.desc()).all()
+    return [{"patient_id": p.public_id or str(p.id), "patient_user_id": p.user_id,
+             "patient_name": p.user.full_name, "email": p.user.email,
+             "created_at": _iso_utc(p.user.created_at),
+             "visit_count": len(p.visits)} for p in pts]
+
+@router.post("/doctor/claim-patient/{patient_ref}")
+def doctor_claim_patient(patient_ref: str, user: User = Depends(require_role("doctor")), db: Session = Depends(get_db)):
+    doc = user.doctor_profile
+    if not doc or not doc.is_verified:
+        raise HTTPException(403, "Verified doctor account required")
+    p = _find_patient(db, patient_ref)
+    if not p:
+        raise HTTPException(404, "Patient not found")
+    if p.assigned_doctor_id is not None and p.assigned_doctor_id != doc.id:
+        raise HTTPException(400, "Patient is already assigned to another clinician")
+    p.assigned_doctor_id = doc.id
+    p.assigned_at = datetime.utcnow()
+    db.commit()
+    return {"status": "assigned", "patient_id": p.public_id or str(p.id)}
+
+@router.get("/doctor/my-patients")
+def doctor_patient_visits(limit: int = 100, offset: int = 0, user: User = Depends(require_role("doctor")), db: Session = Depends(get_db)):
+    if not user.doctor_profile: return []
+    doc = user.doctor_profile
+    limit = max(1, min(limit, 200))
+    rows = (db.query(Visit).join(Patient, Visit.patient_id == Patient.id)
+            .filter(or_(
+                Patient.assigned_doctor_id == doc.id,
+                Visit.doctor_id == doc.id,
+                Visit.reviewed_by_id == user.id,
+            ))
+            .order_by(Visit.created_at.desc())
+            .offset(max(0, offset)).limit(limit).all())
+    return [{"visit_id": v.id, "public_id": v.public_id, "created_at": _iso_utc(v.created_at), "phases_run": v.phases_run or "phase1",
+             "coverage_pct": v.coverage_pct if v.coverage_pct is not None else v.p2_coverage_pct,
+             "severity_label": v.severity_label or v.p2_severity_label, "wagner_grade": v.p2_wagner_grade,
+             "review_status": v.review_status,
+             "patient_name": v.patient.user.full_name, "patient_id": v.patient.public_id or str(v.patient_id),
+             "patient_user_id": v.patient.user_id,
+             "is_current_patient": (v.patient.assigned_doctor_id == doc.id)} for v in rows]
+
+@router.get("/{visit_ref}")
+def get_visit(visit_ref: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    v = _find_visit(db, visit_ref)
     if not v: raise HTTPException(404, "Visit not found")
+    _authorize_visit_access(v, user, write=False)
     out = _visit_to_dict(v)
-    out["patient_id"] = v.patient_id; out["patient_user_id"] = v.patient.user.id
+    out["patient_id"] = v.patient.public_id or str(v.patient_id); out["patient_user_id"] = v.patient.user.id
+    out["can_edit"] = bool(user.role == "doctor" and user.doctor_profile and v.patient.assigned_doctor_id == user.doctor_profile.id)
     return out
+
+@router.get("/{visit_ref}/image")
+def get_visit_image(visit_ref: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    v = _find_visit(db, visit_ref)
+    if not v: raise HTTPException(404, "Visit not found")
+    _authorize_visit_access(v, user, write=False)
+    if not v.image_path or not os.path.exists(v.image_path):
+        raise HTTPException(404, "Original image not found")
+    return FileResponse(v.image_path)
 
 
 # =====================================================================
@@ -211,22 +465,49 @@ def get_visit(visit_id: int, user: User = Depends(get_current_user), db: Session
 class ReviewIn(BaseModel):
     doctor_notes: str = ""; mask_confirmed: Optional[bool] = None; review_status: str = "reviewed"
 
-@router.post("/{visit_id}/review")
-def review_visit(visit_id: int, body: ReviewIn, user: User = Depends(require_role("doctor")), db: Session = Depends(get_db)):
-    v = db.query(Visit).filter(Visit.id == visit_id).first()
+@router.post("/{visit_ref}/review")
+def review_visit(visit_ref: str, body: ReviewIn, background_tasks: BackgroundTasks, user: User = Depends(require_role("doctor")), db: Session = Depends(get_db)):
+    v = _find_visit(db, visit_ref)
+    if not v: raise HTTPException(404, "Visit not found")
+    _authorize_visit_access(v, user, write=True)
     v.doctor_notes = body.doctor_notes; v.mask_confirmed = body.mask_confirmed; v.review_status = body.review_status
     v.reviewed_by_id = user.id; v.reviewed_at = datetime.utcnow(); db.commit(); db.refresh(v)
-    return get_visit(visit_id, user, db)
+    if v.patient and v.patient.user and v.patient.user.email:
+        mask_label = "Approved / Confirmed" if body.mask_confirmed is True else ("Flagged for re-check" if body.mask_confirmed is False else "Not specified")
+        plain, html_body = build_platform_email(
+            title="Your Wound Scan Review is Ready",
+            greeting=f"Hello {v.patient.user.full_name},",
+            intro=f"Dr. {user.full_name} completed a clinical review of your wound scan (#{v.public_id}).",
+            details=[
+                ("Reviewing Clinician", f"Dr. {user.full_name}"),
+                ("Scan ID", f"#{v.public_id}"),
+                ("Review Status", str(body.review_status)),
+                ("Wound Mask Status", mask_label),
+            ],
+            quote_label="Clinician Notes" if body.doctor_notes else None,
+            quote_text=body.doctor_notes or None,
+            action_note="Next step: Sign in to your Patient Portal -> History to inspect the updated review, mask confirmation, and notes (or message your doctor with questions).",
+            accent="#30d158" if body.mask_confirmed is True else "#14b8a6",
+        )
+        background_tasks.add_task(
+            send_email,
+            v.patient.user.email,
+            f"Scan #{v.public_id} Reviewed by Dr. {user.full_name} - DFU Analyser",
+            plain,
+            html_body,
+        )
+    return get_visit(v.public_id, user, db)
 
 
 # =====================================================================
 # PHASE 1 SIMULATION
 # =====================================================================
-@router.post("/{visit_id}/simulate")
-def simulate_progression(visit_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    v = db.query(Visit).filter(Visit.id == visit_id).first()
+@router.post("/{visit_ref}/simulate")
+def simulate_progression(visit_ref: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    v = _find_visit(db, visit_ref)
     if not v:
         raise HTTPException(404, "Visit not found")
+    _authorize_visit_access(v, user)
     if not os.path.exists(v.image_path):
         raise HTTPException(404, "Image file missing on server")
     try:
@@ -240,14 +521,16 @@ def simulate_progression(visit_id: int, user: User = Depends(get_current_user), 
 # TWO-VISIT COMPARISON
 # =====================================================================
 class CompareIn(BaseModel):
-    old_visit_id: int; new_visit_id: int; phase: str = "phase1"
+    old_visit_id: Union[int, str]; new_visit_id: Union[int, str]; phase: str = "phase1"
 
 @router.post("/compare")
 def compare_visits(body: CompareIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    old = db.query(Visit).filter(Visit.id == body.old_visit_id).first()
-    new = db.query(Visit).filter(Visit.id == body.new_visit_id).first()
+    old = _find_visit(db, body.old_visit_id)
+    new = _find_visit(db, body.new_visit_id)
     if not old or not new:
         raise HTTPException(404, "One or both visits not found")
+    _authorize_visit_access(old, user)
+    _authorize_visit_access(new, user)
     if old.patient_id != new.patient_id:
         raise HTTPException(400, "Visits must belong to the same patient")
 
@@ -261,8 +544,8 @@ def compare_visits(body: CompareIn, user: User = Depends(get_current_user), db: 
         result = phase2.compare_visits(old_d["phase2"], new_d["phase2"])
         return {
             "phase": "phase2",
-            "old_visit": {"id": old.id, "date": old.created_at.isoformat(), "data": old_d["phase2"]},
-            "new_visit": {"id": new.id, "date": new.created_at.isoformat(), "data": new_d["phase2"]},
+            "old_visit": {"id": old.id, "public_id": old.public_id, "date": _iso_utc(old.created_at), "data": old_d["phase2"]},
+            "new_visit": {"id": new.id, "public_id": new.public_id, "date": _iso_utc(new.created_at), "data": new_d["phase2"]},
             "deltas": result["deltas"],
             "verdict": result["verdict"],
         }
@@ -284,8 +567,8 @@ def compare_visits(body: CompareIn, user: User = Depends(get_current_user), db: 
     status = "DETERIORATING" if deltas["infection_score"]["delta"] > 15 else "STABLE"
     return {
         "phase": "phase1",
-        "old_visit": {"id": old.id, "date": old.created_at.isoformat(), "data": op},
-        "new_visit": {"id": new.id, "date": new.created_at.isoformat(), "data": np_res},
+        "old_visit": {"id": old.id, "public_id": old.public_id, "date": _iso_utc(old.created_at), "data": op},
+        "new_visit": {"id": new.id, "public_id": new.public_id, "date": _iso_utc(new.created_at), "data": np_res},
         "deltas": deltas,
         "verdict": {
             "status": status,

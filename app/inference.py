@@ -1,4 +1,5 @@
 
+
 """
 Real DFU segmentation + infection pipeline for Phase 1.
 Includes 30-day erosion (healing) & dilation (worsening) simulation
@@ -8,7 +9,7 @@ import os, base64, warnings
 import numpy as np
 import cv2
 
-MODEL_PATH = "ml model/best_model.pth"
+MODEL_PATH = os.getenv("DFU_MODEL", "ml model/best_model1.pth")
 IMG_SIZE   = 384
 THRESHOLD  = 0.45
 MIN_AREA   = 100
@@ -21,32 +22,45 @@ MILD_THR = 40
 MOD_THR  = 65
 
 _BACKEND = "torch" if MODEL_PATH.lower().endswith((".pth", ".pt")) else "onnx"
+_model = None
+_device = None
+_sess = None
+_in = None
 
-if _BACKEND == "torch":
-    import torch
-    import segmentation_models_pytorch as smp
-    _device = "cuda" if torch.cuda.is_available() else "cpu"
-    _model = smp.UnetPlusPlus(
-        encoder_name=ENCODER, encoder_weights=None,
-        in_channels=3, classes=1, activation=None,
-        decoder_attention_type="scse",
-    ).to(_device)
-    _ckpt = torch.load(MODEL_PATH, map_location=_device)
-    _model.load_state_dict(_ckpt["model"] if "model" in _ckpt else _ckpt)
-    _model.eval()
 
-    def _infer(x_nchw):
+def _ensure_loaded():
+    global _model, _device, _sess, _in
+    if _BACKEND == "torch":
+        if _model is not None:
+            return
+        import torch
+        import segmentation_models_pytorch as smp
+        _device = "cuda" if torch.cuda.is_available() else "cpu"
+        _model = smp.UnetPlusPlus(
+            encoder_name=ENCODER, encoder_weights=None,
+            in_channels=3, classes=1, activation=None,
+            decoder_attention_type="scse",
+        ).to(_device)
+        _ckpt = torch.load(MODEL_PATH, map_location=_device, weights_only=False)
+        _model.load_state_dict(_ckpt["model"] if "model" in _ckpt else _ckpt)
+        _model.eval()
+    else:
+        if _sess is not None:
+            return
+        import onnxruntime as ort
+        _sess = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
+        _in = _sess.get_inputs()[0].name
+
+
+def _infer(x_nchw):
+    _ensure_loaded()
+    if _BACKEND == "torch":
+        import torch
         with torch.no_grad():
             t = torch.from_numpy(x_nchw).to(_device)
             return torch.sigmoid(_model(t)).cpu().numpy()
-else:
-    import onnxruntime as ort
-    _sess = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
-    _in = _sess.get_inputs()[0].name
-
-    def _infer(x_nchw):
-        out = _sess.run(None, {_in: x_nchw})[0]
-        return 1.0 / (1.0 + np.exp(-out))
+    out = _sess.run(None, {_in: x_nchw})[0]
+    return 1.0 / (1.0 + np.exp(-out))
 
 
 # =====================================================================
@@ -153,13 +167,13 @@ def compute_infection(features, coverage):
     score = float(np.clip(max(score, floor), 0, 100))
     
     if score < NONE_THR:
-        level, color = "🟢 NONE / MINIMAL", "#27ae60"
+        level, color = "NONE / MINIMAL", "#27ae60"
     elif score < MILD_THR:
-        level, color = "🟡 MILD INFECTION", "#f39c12"
+        level, color = "MILD INFECTION", "#f39c12"
     elif score < MOD_THR:
-        level, color = "🟠 MODERATE INFECTION", "#e67e22"
+        level, color = "MODERATE INFECTION", "#e67e22"
     else:
-        level, color = "🔴 SEVERE INFECTION", "#c0392b"
+        level, color = "SEVERE INFECTION", "#c0392b"
         
     return {"score": round(score, 2), "level": level, "color": color, "override": override}
 
@@ -172,7 +186,7 @@ def compute_wagner_grade(features, mask, image_shape, infection_score):
         return {
             "grade": 0, "title": "Grade 0 — Pre-ulcer / At Risk",
             "description": "No active ulcer detected. Preventive care recommended.",
-            "color": "#2ecc71", "emoji": "🟢"
+            "color": "#2ecc71"
         }
     
     necrosis  = features["Necrosis"]
@@ -183,37 +197,37 @@ def compute_wagner_grade(features, mask, image_shape, infection_score):
         return {
             "grade": 5, "title": "Grade 5 — Extensive Gangrene",
             "description": "Critical: extensive necrosis. Possible major amputation.",
-            "color": "#111111", "emoji": "⚫"
+            "color": "#111111"
         }
     elif necrosis > 30:
         return {
             "grade": 4, "title": "Grade 4 — Localized Gangrene",
             "description": "Severe: localized necrosis. Surgical debridement needed.",
-            "color": "#c0392b", "emoji": "🔴"
+            "color": "#c0392b"
         }
     elif pus > 15 or infection_score > 65:
         return {
             "grade": 3, "title": "Grade 3 — Deep Ulcer + Abscess",
             "description": "Deep infection with abscess. Aggressive treatment needed.",
-            "color": "#d35400", "emoji": "🟠"
+            "color": "#d35400"
         }
     elif coverage > 5 or infection_score > 40:
         return {
             "grade": 2, "title": "Grade 2 — Deep Ulcer",
             "description": "Ulcer extends to deeper tissues. Medical attention needed.",
-            "color": "#e67e22", "emoji": "🟠"
+            "color": "#e67e22"
         }
     elif coverage > 0:
         return {
             "grade": 1, "title": "Grade 1 — Superficial Ulcer",
             "description": "Superficial ulcer. Standard wound care.",
-            "color": "#f1c40f", "emoji": "🟡"
+            "color": "#f1c40f"
         }
     else:
         return {
             "grade": 0, "title": "Grade 0 — Pre-ulcer",
             "description": "No active ulcer. Maintain preventive care.",
-            "color": "#2ecc71", "emoji": "🟢"
+            "color": "#2ecc71"
         }
 
 
@@ -225,7 +239,6 @@ def get_clinical_decision(infection_result, wagner):
             "critical": True,
             "level": "CRITICAL — EMERGENCY",
             "color": "#c0392b",
-            "icon": "🚨",
             "advice": "EMERGENCY: Immediate hospital care required. Risk of amputation/sepsis.",
             "block_sim": False,
         }
@@ -234,7 +247,6 @@ def get_clinical_decision(infection_result, wagner):
             "critical": False,
             "level": "HIGH PRIORITY",
             "color": "#e67e22",
-            "icon": "⚠️",
             "advice": "URGENT: See doctor TODAY. Antibiotics likely needed.",
             "block_sim": False,
         }
@@ -243,7 +255,6 @@ def get_clinical_decision(infection_result, wagner):
             "critical": False,
             "level": "MODERATE",
             "color": "#f39c12",
-            "icon": "⚠",
             "advice": "See doctor within 48 hours. Monitor closely.",
             "block_sim": False,
         }
@@ -251,7 +262,6 @@ def get_clinical_decision(infection_result, wagner):
         "critical": False,
         "level": "ROUTINE",
         "color": "#27ae60",
-        "icon": "✓",
         "advice": "Continue current wound care. Monitor weekly.",
         "block_sim": False,
     }
@@ -261,31 +271,31 @@ def get_progression_alert(change_pct, decision):
     if change_pct <= -50:
         return {"level": "EXCELLENT HEALING", "color": "#27ae60",
                 "advice": "Excellent recovery! Continue current treatment.",
-                "urgency": "None", "icon": "✅"}
+                "urgency": "None"}
     elif change_pct <= -20:
         return {"level": "GOOD HEALING", "color": "#27ae60",
                 "advice": "Good healing progress. Continue care.",
-                "urgency": "None", "icon": "✅"}
+                "urgency": "None"}
     elif change_pct <= -5:
         return {"level": "SLOW HEALING", "color": "#f1c40f",
                 "advice": "Slow but positive progress. Monitor weekly.",
-                "urgency": "Low", "icon": "⏳"}
+                "urgency": "Low"}
     elif change_pct <= 5:
         return {"level": "STABLE", "color": "#f39c12",
                 "advice": "Condition stable. Monitor closely.",
-                "urgency": "Low", "icon": "⚠"}
+                "urgency": "Low"}
     elif change_pct <= 20:
         return {"level": "SLOW WORSENING", "color": "#e67e22",
                 "advice": "Worsening detected. See doctor within 48h.",
-                "urgency": "Moderate", "icon": "⚠️"}
+                "urgency": "Moderate"}
     elif change_pct <= 50:
         return {"level": "ACTIVE WORSENING", "color": "#c0392b",
                 "advice": "URGENT: Deteriorating. See doctor TODAY.",
-                "urgency": "High", "icon": "🚨"}
+                "urgency": "High"}
     else:
         return {"level": "RAPID DETERIORATION", "color": "#7f1d1d",
                 "advice": "HIGH RISK: Seek urgent care within 24-48h.",
-                "urgency": "Critical", "icon": "🆘"}
+                "urgency": "Critical"}
 
 
 # =====================================================================
