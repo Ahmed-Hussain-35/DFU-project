@@ -22,11 +22,11 @@ except Exception:
     def _trim_memory():
         gc.collect()
 
-MODEL_PATH = os.getenv("DFU_MODEL", "dfu_model.onnx")
-if not os.path.exists(MODEL_PATH) and os.path.exists("ml_models/dfu_model.onnx"):
-    MODEL_PATH = "ml_models/dfu_model.onnx"
-elif not os.path.exists(MODEL_PATH) and os.path.exists("ml model/dfu_model.onnx"):
-    MODEL_PATH = "ml model/dfu_model.onnx"
+MODEL_PATH = os.getenv("DFU_MODEL", "dfu_model1.onnx")
+if not os.path.exists(MODEL_PATH) and os.path.exists("ml_models/dfu_model1.onnx"):
+    MODEL_PATH = "ml_models/dfu_model1.onnx"
+elif not os.path.exists(MODEL_PATH) and os.path.exists("ml_model/dfu_model1.onnx"):
+    MODEL_PATH = "ml_model/dfu_model1.onnx"
 
 MAX_IMAGE_DIM = 800
 INFER_SIZE    = 384

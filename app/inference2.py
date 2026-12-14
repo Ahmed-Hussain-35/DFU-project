@@ -35,9 +35,9 @@ def _find_model(env_name, default_path, fallback_path):
         return fallback_path
     return path
 
-ULCER_MODEL  = _find_model("ULCER_MODEL", "ml_models/dfu_model.onnx", "ml model/dfu_model.onnx")
-TISSUE_MODEL = _find_model("TISSUE_MODEL", "ml_models/tissue_model.onnx", "ml model/tissue_model.onnx")
-WAGNER_MODEL = _find_model("WAGNER_MODEL", "ml_models/wagner_model.onnx", "ml model/wagner_model.onnx")
+ULCER_MODEL  = _find_model("ULCER_MODEL", "ml_models/dfu_model1.onnx", "ml_model/dfu_model1.onnx")
+TISSUE_MODEL = _find_model("TISSUE_MODEL", "ml_models/tissue_model.onnx", "ml_model/tissue_model.onnx")
+WAGNER_MODEL = _find_model("WAGNER_MODEL", "ml_models/wagner_model.onnx", "ml_model/wagner_model.onnx")
 
 MAX_IMAGE_DIM = 800
 ULCER_SIZE   = 384
