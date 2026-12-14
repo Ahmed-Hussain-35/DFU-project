@@ -1,102 +1,130 @@
-# DFU Analysis Platform
+# DFU Analyser
 
-AI-assisted diabetic foot ulcer (DFU) monitoring app built for the severity assessment of diabetic foot ulcers from photographs.
+DFU Analyser is a web-based diabetic foot ulcer (DFU) monitoring and clinician review platform. Patients upload wound photographs to get automated segmentation, tissue breakdown, and severity estimates, while verified clinicians review scans, confirm masks, track wound progression across visits, and communicate with patients in real time.
 
-The project started as a single-file segmentation demo and has since grown into
-a small clinical workflow: patients upload wound photos and get an AI reading,
-their assigned doctor reviews the same case with the full image and heuristic
-breakdown, and everything is tied to a proper account system instead of a bare
-upload form.
+This started as a standalone segmentation script and was built out into a three-role clinical workflow (Patient, Clinician, and Admin) using FastAPI, SQLAlchemy, WebSockets, and a modular React frontend.
 
-## What it does
+---
 
-- Patients register, pick a doctor from the list of registered clinicians, and
-  upload photos of a wound.
-- Each photo is segmented by a U-Net++ (EfficientNet-B4 encoder) model trained
-  on DFUC2022 plus a second wound-segmentation dataset, combined as an ensemble
-  so a wound only gets missed if both models miss it.
-- The app reports ulcer coverage, a colour/texture-based infection indicator
-  (redness, necrosis, pus, swelling, irregularity), and a size-based severity
-  label. Wagner grading was deliberately left out — it depends on wound depth
-  and exposed bone/tendon, which cannot be judged from a 2D photo, so including
-  it would have been more misleading than useful.
-- Every visit is saved with a short numeric ID the patient can reference, and
-  automatically shows up on their assigned doctor's dashboard — no manual
-  code-sharing required.
-- Doctors see the same overlay/mask/boundary images and feature breakdown the
-  patient saw, can leave notes, confirm or reject the AI-predicted mask, and
-  mark a visit as reviewed.
-- Patients can add a short note about their symptoms at upload time (e.g. pain
-  location, how long it's been there), which is saved against that visit and
-  shown to the reviewing doctor.
-- Low-quality photos (too dark, too blurry, too small) are flagged before the
-  model even runs, so a bad photo doesn't quietly produce a meaningless result.
+## Key Features
 
-## Architecture
+### Dual Analysis Pipelines
+- **Phase 1 (Heuristic + Segmentation):** U-Net++ (EfficientNet-B4 encoder, PyTorch or ONNX) ulcer segmentation paired with colour/texture heuristics for redness, necrosis, pus, swelling, irregularity, and size rating, plus a 30-day healing/worsening simulation.
+- **Phase 2 (Multi-Model ML Pipeline):** Three PyTorch models running together — ulcer segmentation (`best_model1.pth`), 4-class tissue segmentation (`best_tissue_model.pth`: background, granulation, slough, necrosis), and a 4-class Wagner grade classifier (`best_wagner_model.pth`).
+- **Pre-Inference Quality Check:** Flags dark, blurry, or undersized images before storing results so poor photos are surfaced clearly to both patient and clinician.
 
-- **Backend**: FastAPI, SQLAlchemy models, JWT-based auth with patient/doctor
-  roles. SQLite by default — swapping to Postgres later is a one-line change
-  to `DATABASE_URL` since the code is fully ORM-based.
-- **Frontend**: a single React file (loaded via CDN, no build step) served
-  directly by FastAPI as a static file.
-- **Model**: ONNX Runtime for inference (a PyTorch `.pth` checkpoint also
-  works, auto-detected from the file extension). Segmentation output feeds a
-  set of hand-written colour/texture heuristics for the infection indicator —
-  this part is explicitly a heuristic, not a trained classifier, since no
-  infection-labelled dataset was available at the time (DFUC2021/Part-B are
-  access-gated). Segmentation itself is a real trained model with measured
-  Dice/IoU on held-out data.
-- Images (overlay, boundary, mask) and the full feature breakdown are stored
-  per visit so a doctor's review loads instantly, without re-running the model.
+### Patient Portal
+- Account registration and sign-in via email/password or Google OAuth (`GOOGLE_CLIENT_ID`).
+- Pick a verified clinician during signup or switch/assign later; switching doctors keeps previous consultations and notes archived read-only for the prior clinician.
+- Dynamic toggle between ML Pipeline and Heuristic results, full visit history with short public case IDs, and live chat with unread counts and clinician online/offline presence.
 
-## Project layout
+### Clinician (Doctor) Portal
+- Clinicians register with medical license details and a certificate upload (JPG, PNG, WEBP, or PDF), or upload/update their certificate later from the pending-approval banner.
+- Queue stacked by recent patient activity, searchable patient directory with a sorted visit-history modal, scan review with mask confirmation (`Approved / Confirmed` or `Flagged`), and a two-visit Clinical Progression comparator (by dropdown or pasted visit ID).
+- Real-time chat with assigned patients, plus private admin verification threads that appear only when an administrator messages that clinician.
 
-```
+### Admin Console (`/?admin=1`)
+- Supports multiple individual admin accounts (`POST /admin/register` protected by `ADMIN_INVITE_KEY`) as well as master-key unlock (`ADMIN_KEY`).
+- Review pending and verified clinicians, preview uploaded license documents in an in-app modal (images and PDFs), message applicants directly before deciding, and approve or revoke clinician accounts.
+
+### Automated Platform Email Alerts (Optional SMTP)
+- When configured via `.env`, sends role-tailored HTML and plain-text notifications from a single platform sender for new scan uploads, clinician scan reviews and mask confirmations, doctor approval/revocation updates, and incoming chat messages.
+- If SMTP variables are left blank, email delivery skips cleanly without affecting app startup.
+
+---
+
+## Project Layout
+
+```text
 app/
-  main.py              FastAPI app, mounts routers and static files
-  models.py             SQLAlchemy models (users, patients, doctors, visits, images)
-  auth.py                Password hashing, JWT issuing/validation, role checks
-  inference.py           Segmentation + infection heuristic pipeline
+  main.py                  FastAPI entry point, CORS, security headers, rate limits
+  models.py                SQLAlchemy ORM models (SQLite default, PostgreSQL via DATABASE_URL)
+  auth.py                  Password hashing (bcrypt), JWT auth, role dependencies
+  email_utils.py           SMTP sender and role-specific HTML/text email builder
+  inference.py             Phase 1 segmentation, heuristics, and progression simulation
+  inference2.py            Phase 2 multi-model ulcer, tissue, and Wagner pipeline
   routers/
-    auth_router.py       Register / login / doctor list
-    visits_router.py      Upload, history, doctor review, my-patients
+    auth_router.py         Registration, login, Google OAuth, license upload, doctor switching
+    visits_router.py       Scan uploads, visit history, doctor queue/review, comparisons
+    messages_router.py     REST threads, read receipts, unread summaries (patient/doctor/admin)
+    ws_router.py           WebSocket live chat and online presence tracking
+    admin_router.py        Multi-admin auth, team list, clinician verification actions
 static/
-  index.html            Frontend (patient and doctor views)
-requirements.txt
+  index.html               App shell loading modular CSS and React JSX components
+  css/                     Theme styles (styles.css) and motion rules (motion.css)
+  js/components/           PatientView, DoctorView, AdminPanel, ChatPanel, ProgressionPanel, AuthForm
+  js/hooks/                Client auth state hook (useAuth.jsx)
+tests/
+  test_api.py              End-to-end API, IDOR, WebSocket, multi-admin, and SMTP test suite
+.env.example               Environment variable template
+DEPLOY.md                  Deployment guide (Neon Postgres, Oracle Cloud, Cloud Run, storage notes)
+Dockerfile                 Container definition
+requirements.txt           Python dependencies
 ```
 
-## Running it
+---
 
-1. Place your model file in the project root, next to `requirements.txt`:
-   `dfu_model.onnx` + `dfu_model.onnx.data`, or a `best_model.pth` checkpoint.
-2. Install dependencies and run:
+## Running Locally
 
+### 1. Create a virtual environment and install dependencies
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
-pip install -r requirements.txt
-uvicorn app.main:app --port 8010
+
+### 2. Add the model weights
+
+Place the trained weights inside the `ml model/` folder in the project root:
+- `ml model/best_model1.pth`
+- `ml model/best_tissue_model.pth`
+- `ml model/best_wagner_model.pth`
+
+*(Model files are excluded from Git because they exceed GitHub's 100 MB file limit. For Phase 1 ONNX-only inference, set `DFU_MODEL` to an ONNX model path.)*
+
+### 3. Configure `.env`
+
+Copy `.env.example` to `.env` and fill in your values. For local development with SQLite, you can omit `DATABASE_URL` and the app will create `dfu_app.db` automatically:
+
+```env
+JWT_SECRET=replace-with-a-random-secret
+ADMIN_KEY=replace-with-master-admin-key
+ADMIN_INVITE_KEY=replace-with-separate-invite-key
+GOOGLE_CLIENT_ID=
+
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASS=
+FROM_EMAIL=
 ```
 
-3. Open `http://localhost:8010`. Register a doctor account first (so patients
-   have someone to pick from), then register a patient account.
+### 4. Start the server
 
-Set `DFU_MODEL` as an environment variable if your model file has a different
-name, e.g. `best_model.pth`.
+```powershell
+.\.venv\Scripts\uvicorn.exe app.main:app --env-file .env --host 0.0.0.0 --port 8010 --reload
+```
 
-## Known limitations
+Open `http://127.0.0.1:8010` for the Patient / Clinician portal and `http://127.0.0.1:8010/?admin=1` for the Admin Console.
 
-- The infection indicator is a rule-based estimate built from wound colour and
-  texture, not a model trained on infection-labelled data. It's presented in
-  the UI as an "AI visual indicator," not a diagnosis, and should be read that
-  way.
-- No clinical progression charting yet — visit history exists per patient, but
-  trend/healing analysis over time isn't built.
-- This is a student project, not a certified medical device. Nothing it
-  outputs should be used for an actual clinical decision without a qualified
-  clinician in the loop.
+---
 
-## Background
+## Running Tests
 
-Originally built for the DFUC2022 dataset as a segmentation-only tool, then
-extended with an infection heuristic, a second segmentation model trained on
-additional wound data (combined via ensemble for better small-wound recall),
-and finally restructured into the patient/doctor platform described above.
+The test suite uses an isolated temporary SQLite database and mocked model/SMTP calls so it does not touch local data:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+---
+
+## Deployment
+
+See `DEPLOY.md` for production setup instructions, including free-tier hosting considerations for PyTorch memory usage, PostgreSQL (`DATABASE_URL`), persistent/object storage for uploaded images, and Google OAuth domain configuration.
+
+---
+
+## Disclaimer
+
+This software was built as a student/research project and is not a certified medical device. Predictions and visual indicators should only be used as decision-support context alongside a qualified clinician.

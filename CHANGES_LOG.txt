@@ -375,3 +375,11 @@ SECTION 33: Git Ignore Hardening for GitHub Repository Init
   * Added *.db, *.sqlite*, licenses/, *.pth, *.onnx, and *.onnx.data alongside
     .env, .venv/, uploads/, and dfu_app.db so secrets, clinical data, and
     large ML weight files (>100 MB) are excluded from GitHub commits.
+
+================================================================================
+SECTION 34: Rewrite README.md
+================================================================================
+- README.md
+  * Replaced outdated README with a clean, emoji-free, accurate overview
+    covering Phase 1/2 ML pipelines, Patient/Doctor/Admin portals, WebSocket
+    chat, SMTP alerts, local setup with .env, tests, and deployment pointer.
