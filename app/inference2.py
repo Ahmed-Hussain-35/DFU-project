@@ -1,26 +1,30 @@
 """
-Phase 2 pipeline — 3 ML models:
+Phase 2 pipeline — 3 ONNX ML models:
   1. Ulcer segmentation (UnetPlusPlus, efficientnet-b4)
   2. Tissue segmentation (UnetPlusPlus, 4 classes: bg, granulation, slough, necrosis)
   3. Wagner grade classifier (timm efficientnet_b4, 4 classes: G1-G4)
 
-Two-Visit Progression Engine updated to exactly match Colab logic.
+Two-Visit Progression Engine matching Colab logic.
 """
 import os, base64
 import numpy as np
 import cv2
+import onnxruntime as ort
 
-ULCER_MODEL = "ml model/best_model1.pth"
-TISSUE_MODEL = "ml model/best_tissue_model.pth"
-WAGNER_MODEL = "ml model/best_wagner_model.pth"
+def _find_model(env_name, default_path, fallback_path):
+    path = os.getenv(env_name, default_path)
+    if not os.path.exists(path) and os.path.exists(fallback_path):
+        return fallback_path
+    return path
+
+ULCER_MODEL  = _find_model("ULCER_MODEL", "ml_models/dfu_model1.onnx", "ml model/dfu_model.onnx")
+TISSUE_MODEL = _find_model("TISSUE_MODEL", "ml_models/tissue_model.onnx", "ml model/tissue_model.onnx")
+WAGNER_MODEL = _find_model("WAGNER_MODEL", "ml_models/wagner_model.onnx", "ml model/wagner_model.onnx")
 
 ULCER_SIZE   = 512
 ULCER_THR    = 0.50
 TISSUE_SIZE  = 512
 WAGNER_SIZE  = 384
-NUM_TISSUE   = 4
-NUM_WAGNER   = 4
-ENCODER      = "efficientnet-b4"
 
 CLS_GRAN, CLS_SLOUGH, CLS_NECRO = 1, 2, 3
 COLORS = np.array([[0,0,0],[255,0,0],[255,255,0],[50,50,50]], dtype=np.uint8)
@@ -28,46 +32,30 @@ MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 NONE_THR, MILD_THR, MOD_THR = 20, 40, 65
-CLASS_NAMES = ["Grade 1", "Grade 2", "Grade 3", "Grade 4"]
 
 _MODELS_READY = False
-_ulcer_model = _tissue_model = _wagner_model = None
-_device = None
+_ulcer_sess = _tissue_sess = _wagner_sess = None
+_ulcer_in = _tissue_in = _wagner_in = None
 
 
 def _ensure_loaded():
-    global _MODELS_READY, _ulcer_model, _tissue_model, _wagner_model, _device
+    global _MODELS_READY, _ulcer_sess, _tissue_sess, _wagner_sess
+    global _ulcer_in, _tissue_in, _wagner_in
     if _MODELS_READY:
         return
-    import torch
-    import segmentation_models_pytorch as smp
-    import timm
 
-    _device = "cuda" if torch.cuda.is_available() else "cpu"
+    opts = ort.SessionOptions()
+    opts.inter_op_num_threads = 1
+    opts.intra_op_num_threads = 1
 
-    def _load_seg(path, classes):
-        m = smp.UnetPlusPlus(encoder_name=ENCODER, encoder_weights=None,
-                             in_channels=3, classes=classes, activation=None,
-                             decoder_attention_type="scse").to(_device)
-        ckpt = torch.load(path, map_location=_device, weights_only=False)
-        m.load_state_dict(ckpt["model"] if "model" in ckpt else ckpt)
-        m.eval()
-        return m
+    _ulcer_sess  = ort.InferenceSession(ULCER_MODEL, opts, providers=["CPUExecutionProvider"])
+    _ulcer_in    = _ulcer_sess.get_inputs()[0].name
 
-    # Reuse Phase 1 ulcer model if both point to the same PyTorch checkpoint
-    from . import inference as _p1
-    if _p1._BACKEND == "torch" and os.path.abspath(_p1.MODEL_PATH) == os.path.abspath(ULCER_MODEL):
-        _p1._ensure_loaded()
-        _ulcer_model = _p1._model
-    else:
-        _ulcer_model = _load_seg(ULCER_MODEL, 1)
-    _tissue_model = _load_seg(TISSUE_MODEL, NUM_TISSUE)
+    _tissue_sess = ort.InferenceSession(TISSUE_MODEL, opts, providers=["CPUExecutionProvider"])
+    _tissue_in   = _tissue_sess.get_inputs()[0].name
 
-    _wagner_model = timm.create_model("efficientnet_b4", pretrained=False,
-                                      num_classes=NUM_WAGNER, drop_rate=0.3).to(_device)
-    ckpt = torch.load(WAGNER_MODEL, map_location=_device, weights_only=False)
-    _wagner_model.load_state_dict(ckpt["model"] if "model" in ckpt else ckpt)
-    _wagner_model.eval()
+    _wagner_sess = ort.InferenceSession(WAGNER_MODEL, opts, providers=["CPUExecutionProvider"])
+    _wagner_in   = _wagner_sess.get_inputs()[0].name
 
     _MODELS_READY = True
 
@@ -81,24 +69,26 @@ def _preprocess(image, size):
 
 
 def _segment_ulcer(image):
-    import torch
     h, w = image.shape[:2]
     x = _preprocess(image, ULCER_SIZE)
-    with torch.no_grad():
-        t = torch.from_numpy(x).to(_device)
-        p1 = torch.sigmoid(_ulcer_model(t))
-        p2 = torch.flip(torch.sigmoid(_ulcer_model(torch.flip(t, [3]))), [3])
-        pred = ((p1 + p2) / 2)[0, 0].cpu().numpy()
+    
+    # Test-time augmentation (TTA) with ONNX
+    raw1 = _ulcer_sess.run(None, {_ulcer_in: x})[0]
+    p1 = 1.0 / (1.0 + np.exp(-raw1))
+
+    x_flip = np.flip(x, axis=3).copy()
+    raw2 = _ulcer_sess.run(None, {_ulcer_in: x_flip})[0]
+    p2 = np.flip(1.0 / (1.0 + np.exp(-raw2)), axis=3)
+
+    pred = ((p1 + p2) / 2.0)[0, 0]
     mask = (pred > ULCER_THR).astype(np.uint8)
     mask = _postprocess_ulcer(mask)
     return cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
 
 
 def _postprocess_ulcer(mask, min_area=100):
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
-                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3,3)))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
-                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7,7)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3,3)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7,7)))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     out = np.zeros_like(mask)
     for i in range(1, n):
@@ -108,7 +98,6 @@ def _postprocess_ulcer(mask, min_area=100):
 
 
 def _segment_tissue(image, ulcer_mask, padding=60):
-    import torch
     if ulcer_mask.sum() == 0:
         return np.zeros_like(ulcer_mask)
     ys, xs = np.where(ulcer_mask > 0)
@@ -117,10 +106,8 @@ def _segment_tissue(image, ulcer_mask, padding=60):
     crop = image[y1:y2, x1:x2]
 
     x = _preprocess(crop, TISSUE_SIZE)
-    with torch.no_grad():
-        t = torch.from_numpy(x).to(_device)
-        logits = _tissue_model(t)
-        crop_pred = torch.argmax(logits, dim=1)[0].cpu().numpy().astype(np.uint8)
+    logits = _tissue_sess.run(None, {_tissue_in: x})[0]
+    crop_pred = np.argmax(logits, axis=1)[0].astype(np.uint8)
 
     crop_pred = cv2.resize(crop_pred, (x2-x1, y2-y1), interpolation=cv2.INTER_NEAREST)
     full = np.zeros_like(ulcer_mask)
@@ -188,7 +175,6 @@ def _compute_severity(image, ulcer_mask, tissue_pred):
         0, 100
     ))
 
-    # EXACT COLAB OVERRIDES FOR INFECTION
     override = None
     if necro > 30:
         score, override = max(score, 75), "High Necrosis → SEVERE"
@@ -216,12 +202,11 @@ def _compute_severity(image, ulcer_mask, tissue_pred):
 
 
 def _predict_wagner(image):
-    import torch
     x = _preprocess(image, WAGNER_SIZE)
-    with torch.no_grad():
-        t = torch.from_numpy(x).to(_device)
-        logits = _wagner_model(t)
-        probs = torch.softmax(logits, dim=1)[0].cpu().numpy()
+    logits = _wagner_sess.run(None, {_wagner_in: x})[0]
+    e_x = np.exp(logits - np.max(logits, axis=1, keepdims=True))
+    probs = (e_x / np.sum(e_x, axis=1, keepdims=True))[0]
+    
     idx = int(np.argmax(probs))
     grade = idx + 1
     conf = float(probs[idx] * 100)
@@ -303,7 +288,7 @@ def analyze(image):
 
 
 # =====================================================================
-# EXACT COLAB PROGRESSION ENGINE
+# PROGRESSION ENGINE
 # =====================================================================
 def compare_visits(old_data, new_data):
     deltas = {}
@@ -312,9 +297,7 @@ def compare_visits(old_data, new_data):
     new_g = new_data["wagner"]["grade"]
     dw = new_g - old_g
     deltas["wagner"] = {
-        "old": old_g,
-        "new": new_g,
-        "delta": dw,
+        "old": old_g, "new": new_g, "delta": dw,
         "trend": "STABLE" if dw == 0 else ("WORSENED" if dw > 0 else "IMPROVED"),
         "icon":  "[=]" if dw == 0 else ("[^]" if dw > 0 else "[v]"),
     }
@@ -333,10 +316,8 @@ def compare_visits(old_data, new_data):
     dc = new_cov - old_cov
     pct_change = ((new_cov - old_cov) / old_cov * 100) if old_cov > 0 else 0
     deltas["coverage_pct"] = {
-        "old": round(old_cov, 2),
-        "new": round(new_cov, 2),
-        "delta": round(dc, 2),
-        "pct_change": round(pct_change, 2),
+        "old": round(old_cov, 2), "new": round(new_cov, 2),
+        "delta": round(dc, 2), "pct_change": round(pct_change, 2),
         "trend": "STABLE" if abs(dc) < 0.5 else ("WORSENED" if dc > 0 else "IMPROVED"),
         "icon":  "[=]" if abs(dc) < 0.5 else ("[^]" if dc > 0 else "[v]"),
     }
@@ -350,7 +331,6 @@ def compare_visits(old_data, new_data):
         nv = new_feats.get(fname, 0.0)
         d = nv - ov
         
-        # Granulation: higher = better
         if fname == "Granulation":
             trend = "STABLE" if abs(d) < 2 else ("IMPROVED" if d > 0 else "WORSENED")
             icon  = "[=]"     if abs(d) < 2 else ("[v]"       if d > 0 else "[^]")
@@ -359,14 +339,10 @@ def compare_visits(old_data, new_data):
             icon  = "[=]"     if abs(d) < 2 else ("[^]"       if d > 0 else "[v]")
             
         deltas["features"][fname] = {
-            "old": round(ov, 2),
-            "new": round(nv, 2),
-            "delta": round(d, 2),
-            "trend": trend,
-            "icon": icon
+            "old": round(ov, 2), "new": round(nv, 2), "delta": round(d, 2),
+            "trend": trend, "icon": icon
         }
 
-    # EXACT COLAB CLINICAL VERDICT ENGINE
     worsened = sum(1 for f in deltas["features"].values() if f["trend"] == "WORSENED")
     improved = sum(1 for f in deltas["features"].values() if f["trend"] == "IMPROVED")
 
@@ -375,43 +351,33 @@ def compare_visits(old_data, new_data):
 
     if critical_worsening or worsened >= 4:
         verdict = {
-            "status": "DETERIORATING",
-            "color": "#c0392b",
+            "status": "DETERIORATING", "color": "#c0392b",
             "action": "URGENT: See doctor within 24-48 hours. Wound is worsening.",
             "detail": f"{worsened}/6 features worsened"
         }
     elif critical_improving or improved >= 4:
         verdict = {
-            "status": "HEALING WELL",
-            "color": "#27ae60",
+            "status": "HEALING WELL", "color": "#27ae60",
             "action": "Continue current treatment. Good progress!",
             "detail": f"{improved}/6 features improved"
         }
     elif worsened > improved:
         verdict = {
-            "status": "MILD WORSENING",
-            "color": "#e67e22",
+            "status": "MILD WORSENING", "color": "#e67e22",
             "action": "Monitor closely. Book clinic visit within 1 week.",
             "detail": f"{worsened} worsened vs {improved} improved"
         }
     elif improved > worsened:
         verdict = {
-            "status": "SLOWLY HEALING",
-            "color": "#f1c40f",
+            "status": "SLOWLY HEALING", "color": "#f1c40f",
             "action": "Positive trend. Continue care and monitor.",
             "detail": f"{improved} improved vs {worsened} worsened"
         }
     else:
         verdict = {
-            "status": "STABLE",
-            "color": "#3498db",
+            "status": "STABLE", "color": "#3498db",
             "action": "Condition stable. Continue current care.",
             "detail": "No significant change"
         }
 
-    return {
-        "deltas": deltas,
-        "verdict": verdict
-    }
-
- 
+    return {"deltas": deltas, "verdict": verdict}

@@ -1,19 +1,19 @@
-
-
 """
-Real DFU segmentation + infection pipeline for Phase 1.
-Includes 30-day erosion (healing) & dilation (worsening) simulation
-with Green/Pink visual overlays.
+Real DFU segmentation + infection pipeline for Phase 1 (ONNX Runtime).
+Includes 30-day erosion (healing) & dilation (worsening) simulation.
 """
 import os, base64, warnings
 import numpy as np
 import cv2
+import onnxruntime as ort
 
-MODEL_PATH = os.getenv("DFU_MODEL", "ml model/best_model1.pth")
+MODEL_PATH = os.getenv("DFU_MODEL", "ml_models/dfu_model.onnx")
+if not os.path.exists(MODEL_PATH) and os.path.exists("ml model/dfu_model.onnx"):
+    MODEL_PATH = "ml model/dfu_model.onnx"
+
 IMG_SIZE   = 384
 THRESHOLD  = 0.45
 MIN_AREA   = 100
-ENCODER    = "efficientnet-b4"
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
@@ -21,44 +21,23 @@ NONE_THR = 20
 MILD_THR = 40
 MOD_THR  = 65
 
-_BACKEND = "torch" if MODEL_PATH.lower().endswith((".pth", ".pt")) else "onnx"
-_model = None
-_device = None
 _sess = None
 _in = None
 
 
 def _ensure_loaded():
-    global _model, _device, _sess, _in
-    if _BACKEND == "torch":
-        if _model is not None:
-            return
-        import torch
-        import segmentation_models_pytorch as smp
-        _device = "cuda" if torch.cuda.is_available() else "cpu"
-        _model = smp.UnetPlusPlus(
-            encoder_name=ENCODER, encoder_weights=None,
-            in_channels=3, classes=1, activation=None,
-            decoder_attention_type="scse",
-        ).to(_device)
-        _ckpt = torch.load(MODEL_PATH, map_location=_device, weights_only=False)
-        _model.load_state_dict(_ckpt["model"] if "model" in _ckpt else _ckpt)
-        _model.eval()
-    else:
-        if _sess is not None:
-            return
-        import onnxruntime as ort
-        _sess = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
-        _in = _sess.get_inputs()[0].name
+    global _sess, _in
+    if _sess is not None:
+        return
+    opts = ort.SessionOptions()
+    opts.inter_op_num_threads = 1
+    opts.intra_op_num_threads = 1
+    _sess = ort.InferenceSession(MODEL_PATH, opts, providers=["CPUExecutionProvider"])
+    _in = _sess.get_inputs()[0].name
 
 
 def _infer(x_nchw):
     _ensure_loaded()
-    if _BACKEND == "torch":
-        import torch
-        with torch.no_grad():
-            t = torch.from_numpy(x_nchw).to(_device)
-            return torch.sigmoid(_model(t)).cpu().numpy()
     out = _sess.run(None, {_in: x_nchw})[0]
     return 1.0 / (1.0 + np.exp(-out))
 
@@ -299,7 +278,7 @@ def get_progression_alert(change_pct, decision):
 
 
 # =====================================================================
-# 4. VISUALIZATION & COLAB OVERLAYS
+# 4. VISUALIZATION & OVERLAYS
 # =====================================================================
 def _b64_png(rgb):
     ok, buf = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
@@ -321,23 +300,21 @@ def build_overlays(image, mask):
 
 
 def build_healing_overlay(image, original_mask, current_mask):
-    """Green for active wound + Pink/Salmon for healed region (Colab match)."""
     base = image.astype(np.float32) / 255.0
     overlay = base.copy()
     healed_region = (original_mask == 1) & (current_mask == 0)
-    overlay[healed_region] = [1.0, 0.85, 0.75] # Pink/Light salmon
+    overlay[healed_region] = [1.0, 0.85, 0.75]
     if current_mask.sum() > 0:
-        overlay[current_mask == 1] = [0.0, 1.0, 0.0] # Green for remaining ulcer
+        overlay[current_mask == 1] = [0.0, 1.0, 0.0]
     blended = ((cv2.addWeighted(base, 0.5, overlay, 0.5, 0)) * 255).astype(np.uint8)
     return _b64_png(blended)
 
 
 def build_worsening_overlay(image, current_mask):
-    """Red for expanding wound."""
     base = image.astype(np.float32) / 255.0
     overlay = base.copy()
     if current_mask.sum() > 0:
-        overlay[current_mask == 1] = [1.0, 0.0, 0.0] # Red
+        overlay[current_mask == 1] = [1.0, 0.0, 0.0]
     blended = ((cv2.addWeighted(base, 0.5, overlay, 0.5, 0)) * 255).astype(np.uint8)
     return _b64_png(blended)
 
@@ -378,7 +355,7 @@ def simulate_progression(image):
     total_pixels = image.shape[0] * image.shape[1]
     init_cov = coverage
 
-    # A. Healing simulation (Erosion - Green/Pink)
+    # Healing simulation
     for day in days:
         if day == 0:
             sim_mask = mask.copy()
@@ -398,7 +375,7 @@ def simulate_progression(image):
             "overlay": overlay_b64
         })
 
-    # B. Worsening simulation (Dilation - Red)
+    # Worsening simulation
     for day in days:
         if day == 0:
             sim_mask = mask.copy()
@@ -449,6 +426,3 @@ def analyze(image):
         "image_quality": {"ok": quality_ok, "warnings": quality_warnings},
         "images": {"overlay": overlay, "boundary": boundary, "mask": mask_png},
     }
-
-
-

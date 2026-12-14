@@ -1,15 +1,4 @@
-# fastapi==0.115.0
-# uvicorn[standard]==0.30.6
-# sqlalchemy==2.0.35
-# python-jose[cryptography]==3.3.0
-# passlib[bcrypt]==1.7.4
-bcrypt==4.0.1
-# python-multipart==0.0.9
-# email-validator==2.2.0
-# pillow==10.4.0
-# numpy==1.26.4
-# opencv-python-headless==4.10.0.84
-# onnxruntime==1.19.2
+
 fastapi==0.115.0
 uvicorn[standard]==0.30.6
 sqlalchemy==2.0.35
@@ -27,13 +16,9 @@ email-validator==2.2.0
 numpy==1.26.4
 opencv-python-headless==4.10.0.84
 Pillow==10.4.0
-
-# Phase 2 (ML models)
-torch==2.3.1
-torchvision==0.18.1
-segmentation-models-pytorch==0.3.4
-timm==0.9.7
-albumentations==1.4.15
-
-# Phase 1 uses ONNX (already in your original)
 onnxruntime==1.19.2
+
+# Cloud Storage & Model Download
+cloudinary==1.41.0
+huggingface_hub==0.24.7
+
