@@ -1,3 +1,6 @@
+"""
+Phase 2 pipeline — Low-RAM Production Engine for Render 512MB.
+"""
 import os, gc, base64
 import numpy as np
 import cv2
@@ -15,7 +18,6 @@ except Exception:
     def _trim_memory():
         gc.collect()
 
-
 def _find_model(env_name, default_path, fallback_path):
     path = os.getenv(env_name, default_path)
     if not os.path.exists(path) and os.path.exists(fallback_path):
@@ -26,11 +28,11 @@ ULCER_MODEL  = _find_model("ULCER_MODEL", "ml_models/dfu_model.onnx", "ml model/
 TISSUE_MODEL = _find_model("TISSUE_MODEL", "ml_models/tissue_model.onnx", "ml model/tissue_model.onnx")
 WAGNER_MODEL = _find_model("WAGNER_MODEL", "ml_models/wagner_model.onnx", "ml model/wagner_model.onnx")
 
-ULCER_SIZE   = 512
-ULCER_THR    = 0.50
-TISSUE_SIZE  = 512
-WAGNER_SIZE  = 384
-MAX_IMAGE_DIM = 1024
+# 384x384 uses 45% less RAM than 512x512
+ULCER_SIZE    = 384
+TISSUE_SIZE   = 384
+WAGNER_SIZE   = 384
+MAX_IMAGE_DIM = 512
 
 CLS_GRAN, CLS_SLOUGH, CLS_NECRO = 1, 2, 3
 COLORS = np.array([[0,0,0],[255,0,0],[255,255,0],[50,50,50]], dtype=np.uint8)
@@ -38,10 +40,14 @@ MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 NONE_THR, MILD_THR, MOD_THR = 20, 40, 65
 
+# Cached mask to share with inference.py simulation
+CACHED_ULCER_MASK = None
+
 
 def _get_opts():
     opts = ort.SessionOptions()
     opts.enable_cpu_mem_arena = False
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.inter_op_num_threads = 1
     opts.intra_op_num_threads = 1
@@ -70,12 +76,11 @@ def _segment_ulcer(image):
     sess = ort.InferenceSession(ULCER_MODEL, _get_opts(), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
     raw = sess.run(None, {in_name: x})[0]
-    
     del sess
     _trim_memory()
 
     pred = (1.0 / (1.0 + np.exp(-raw)))[0, 0]
-    mask = (pred > ULCER_THR).astype(np.uint8)
+    mask = (pred > 0.50).astype(np.uint8)
     
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3,3)))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7,7)))
@@ -87,7 +92,7 @@ def _segment_ulcer(image):
     return cv2.resize(out, (w, h), interpolation=cv2.INTER_NEAREST)
 
 
-def _segment_tissue(image, ulcer_mask, padding=60):
+def _segment_tissue(image, ulcer_mask, padding=40):
     if ulcer_mask.sum() == 0:
         return np.zeros_like(ulcer_mask)
     ys, xs = np.where(ulcer_mask > 0)
@@ -99,7 +104,6 @@ def _segment_tissue(image, ulcer_mask, padding=60):
     sess = ort.InferenceSession(TISSUE_MODEL, _get_opts(), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
     logits = sess.run(None, {in_name: x})[0]
-    
     del sess
     _trim_memory()
 
@@ -146,7 +150,6 @@ def _predict_wagner(image):
     sess = ort.InferenceSession(WAGNER_MODEL, _get_opts(), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
     logits = sess.run(None, {in_name: x})[0]
-    
     del sess
     _trim_memory()
 
@@ -210,20 +213,19 @@ def _compute_severity(image, ulcer_mask, tissue_pred):
     }
 
 
-def _b64_png(rgb):
-    ok, buf = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-    return "data:image/png;base64," + base64.b64encode(buf).decode()
+def _b64_img(rgb):
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return "data:image/jpeg;base64," + base64.b64encode(buf).decode()
 
 
 def _build_overlays(image, ulcer_mask, tissue_pred):
-    # Process overlays in uint8 directly to save hundreds of MB of float32 RAM
     overlay = image.copy()
     overlay[ulcer_mask == 1] = [255, 0, 0]
     blended = cv2.addWeighted(image, 0.6, overlay, 0.4, 0)
 
     boundary = image.copy()
     contours, _ = cv2.findContours(ulcer_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    cv2.drawContours(boundary, contours, -1, (255, 255, 0), 3)
+    cv2.drawContours(boundary, contours, -1, (255, 255, 0), 2)
 
     t_col = COLORS[np.clip(tissue_pred * ulcer_mask, 0, 3)]
     mask_bool = (tissue_pred * ulcer_mask) > 0
@@ -231,27 +233,27 @@ def _build_overlays(image, ulcer_mask, tissue_pred):
     tblend[mask_bool] = cv2.addWeighted(image, 0.5, t_col, 0.5, 0)[mask_bool]
 
     mask_rgb = cv2.cvtColor((ulcer_mask * 255).astype(np.uint8), cv2.COLOR_GRAY2RGB)
-    return _b64_png(blended), _b64_png(boundary), _b64_png(mask_rgb), _b64_png(tblend)
-
-
-def get_severity_label(coverage_pct):
-    if coverage_pct == 0: return "NO ULCER DETECTED"
-    if coverage_pct < 1:  return "MILD"
-    if coverage_pct < 5:  return "MODERATE"
-    if coverage_pct < 15: return "SEVERE"
-    return "CRITICAL"
+    return _b64_img(blended), _b64_img(boundary), _b64_img(mask_rgb), _b64_img(tblend)
 
 
 def analyze(image):
+    global CACHED_ULCER_MASK
     image = _constrain_size(image)
     ulcer_mask = _segment_ulcer(image)
+    CACHED_ULCER_MASK = ulcer_mask.copy() # Cache for Phase 1 simulation
+
     tissue_pred = _segment_tissue(image, ulcer_mask)
     tissue_pred = _clean_tissue(tissue_pred, ulcer_mask, image)
 
     infection = _compute_severity(image, ulcer_mask, tissue_pred)
     wagner = _predict_wagner(image)
     coverage = float(ulcer_mask.sum() / (image.shape[0] * image.shape[1]) * 100)
-    severity = get_severity_label(coverage)
+    
+    if coverage == 0: severity = "NO ULCER DETECTED"
+    elif coverage < 1: severity = "MILD"
+    elif coverage < 5: severity = "MODERATE"
+    elif coverage < 15: severity = "SEVERE"
+    else: severity = "CRITICAL"
 
     overlay, boundary, mask_png, tissue_png = _build_overlays(image, ulcer_mask, tissue_pred)
     _trim_memory()
@@ -338,14 +340,23 @@ def compare_visits(old_data, new_data):
 
 
 
-# """
-# Phase 2 pipeline — Memory-optimized for Render 512MB RAM.
-# Loads models sequentially and frees RAM immediately after each step.
-# """
 # import os, gc, base64
 # import numpy as np
 # import cv2
 # import onnxruntime as ort
+
+# try:
+#     import ctypes
+#     def _trim_memory():
+#         gc.collect()
+#         try:
+#             ctypes.CDLL("libc.so.6").malloc_trim(0)
+#         except Exception:
+#             pass
+# except Exception:
+#     def _trim_memory():
+#         gc.collect()
+
 
 # def _find_model(env_name, default_path, fallback_path):
 #     path = os.getenv(env_name, default_path)
@@ -361,6 +372,7 @@ def compare_visits(old_data, new_data):
 # ULCER_THR    = 0.50
 # TISSUE_SIZE  = 512
 # WAGNER_SIZE  = 384
+# MAX_IMAGE_DIM = 1024
 
 # CLS_GRAN, CLS_SLOUGH, CLS_NECRO = 1, 2, 3
 # COLORS = np.array([[0,0,0],[255,0,0],[255,255,0],[50,50,50]], dtype=np.uint8)
@@ -378,6 +390,14 @@ def compare_visits(old_data, new_data):
 #     return opts
 
 
+# def _constrain_size(image):
+#     h, w = image.shape[:2]
+#     if max(h, w) > MAX_IMAGE_DIM:
+#         scale = MAX_IMAGE_DIM / float(max(h, w))
+#         return cv2.resize(image, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+#     return image
+
+
 # def _preprocess(image, size):
 #     resized = cv2.resize(image, (size, size))
 #     x = resized.astype(np.float32) / 255.0
@@ -391,21 +411,14 @@ def compare_visits(old_data, new_data):
     
 #     sess = ort.InferenceSession(ULCER_MODEL, _get_opts(), providers=["CPUExecutionProvider"])
 #     in_name = sess.get_inputs()[0].name
-    
-#     raw1 = sess.run(None, {in_name: x})[0]
-#     p1 = 1.0 / (1.0 + np.exp(-raw1))
-    
-#     x_flip = np.flip(x, axis=3).copy()
-#     raw2 = sess.run(None, {in_name: x_flip})[0]
-#     p2 = np.flip(1.0 / (1.0 + np.exp(-raw2)), axis=3)
+#     raw = sess.run(None, {in_name: x})[0]
     
 #     del sess
-#     gc.collect()
+#     _trim_memory()
 
-#     pred = ((p1 + p2) / 2.0)[0, 0]
+#     pred = (1.0 / (1.0 + np.exp(-raw)))[0, 0]
 #     mask = (pred > ULCER_THR).astype(np.uint8)
     
-#     # Postprocess
 #     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3,3)))
 #     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7,7)))
 #     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
@@ -430,7 +443,7 @@ def compare_visits(old_data, new_data):
 #     logits = sess.run(None, {in_name: x})[0]
     
 #     del sess
-#     gc.collect()
+#     _trim_memory()
 
 #     crop_pred = np.argmax(logits, axis=1)[0].astype(np.uint8)
 #     crop_pred = cv2.resize(crop_pred, (x2-x1, y2-y1), interpolation=cv2.INTER_NEAREST)
@@ -477,7 +490,7 @@ def compare_visits(old_data, new_data):
 #     logits = sess.run(None, {in_name: x})[0]
     
 #     del sess
-#     gc.collect()
+#     _trim_memory()
 
 #     e_x = np.exp(logits - np.max(logits, axis=1, keepdims=True))
 #     probs = (e_x / np.sum(e_x, axis=1, keepdims=True))[0]
@@ -545,19 +558,19 @@ def compare_visits(old_data, new_data):
 
 
 # def _build_overlays(image, ulcer_mask, tissue_pred):
-#     base = image.astype(np.float32) / 255.0
-#     overlay = base.copy(); overlay[ulcer_mask == 1] = [1, 0, 0]
-#     blended = ((cv2.addWeighted(base, 0.6, overlay, 0.4, 0)) * 255).astype(np.uint8)
+#     # Process overlays in uint8 directly to save hundreds of MB of float32 RAM
+#     overlay = image.copy()
+#     overlay[ulcer_mask == 1] = [255, 0, 0]
+#     blended = cv2.addWeighted(image, 0.6, overlay, 0.4, 0)
 
 #     boundary = image.copy()
 #     contours, _ = cv2.findContours(ulcer_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 #     cv2.drawContours(boundary, contours, -1, (255, 255, 0), 3)
 
 #     t_col = COLORS[np.clip(tissue_pred * ulcer_mask, 0, 3)]
-#     tblend = image.astype(np.float32) / 255
-#     m3 = ((tissue_pred * ulcer_mask) > 0)[..., None].astype(np.float32)
-#     tblend = tblend * (1 - 0.5*m3) + (t_col.astype(np.float32) / 255) * (0.5*m3)
-#     tblend = (np.clip(tblend, 0, 1) * 255).astype(np.uint8)
+#     mask_bool = (tissue_pred * ulcer_mask) > 0
+#     tblend = image.copy()
+#     tblend[mask_bool] = cv2.addWeighted(image, 0.5, t_col, 0.5, 0)[mask_bool]
 
 #     mask_rgb = cv2.cvtColor((ulcer_mask * 255).astype(np.uint8), cv2.COLOR_GRAY2RGB)
 #     return _b64_png(blended), _b64_png(boundary), _b64_png(mask_rgb), _b64_png(tblend)
@@ -572,6 +585,7 @@ def compare_visits(old_data, new_data):
 
 
 # def analyze(image):
+#     image = _constrain_size(image)
 #     ulcer_mask = _segment_ulcer(image)
 #     tissue_pred = _segment_tissue(image, ulcer_mask)
 #     tissue_pred = _clean_tissue(tissue_pred, ulcer_mask, image)
@@ -582,6 +596,7 @@ def compare_visits(old_data, new_data):
 #     severity = get_severity_label(coverage)
 
 #     overlay, boundary, mask_png, tissue_png = _build_overlays(image, ulcer_mask, tissue_pred)
+#     _trim_memory()
 
 #     return {
 #         "coverage_pct": round(coverage, 3),
@@ -661,7 +676,6 @@ def compare_visits(old_data, new_data):
 #         verdict = {"status": "STABLE", "color": "#3498db", "action": "Condition stable. Continue current care.", "detail": "No significant change"}
 
 #     return {"deltas": deltas, "verdict": verdict}
-
 
 
 
