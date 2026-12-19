@@ -396,3 +396,52 @@ SECTION 35: Hosted Privacy Policy & Terms of Service Pages for Google OAuth
     bumped asset cache-buster to ?v=20261214d.
 - tests/test_api.py
   * Added /privacy.html and /terms.html HTTP 200 checks in test_04.
+
+================================================================================
+SECTION 36: Dynamic URL Routing (?tab= / ?visit=) & Browser Back/Forward Sync
+================================================================================
+- static/js/config.jsx & static/js/hooks/useAuth.jsx
+  * Added getQueryParam() and syncRoute() helpers using history.pushState /
+    replaceState so tab switches and visit opens update the URL cleanly without
+    reloading and logout resets query params.
+- static/js/components/DoctorView.jsx, PatientView.jsx, AdminPanel.jsx
+  * Synced every tab navigation (?tab=queue/patients/progression/messages,
+    ?tab=scan/history/progression/messages/doctor, ?admin=1&tab=doctors/chat/team)
+    and visit selection (?tab=queue&visit=<id>, ?tab=scan&visit=<id>) with
+    window.history.pushState plus a popstate listener so Chrome Back/Forward
+    navigates through recent tabs and visits properly.
+  * Switching away from a case/visit tab automatically removes ?visit=... from
+    the URL instead of leaving stale visit tokens in the address bar.
+
+================================================================================
+SECTION 37: Progression Studio Clear Button
+================================================================================
+- static/js/components/ProgressionPanel.jsx
+  * Added a Clear button next to Compare Visits / Run 30-Day Simulation that
+    resets selected visit dropdowns, pasted visit IDs, error state, rendered
+    comparison/simulation output, and stored dfu_prog_state in sessionStorage.
+
+================================================================================
+SECTION 38: Progression Studio Direct Photo Upload Compare & Simulate
+================================================================================
+- app/routers/visits_router.py
+  * Extracted _read_uploaded_rgb() and _build_compare_response() helpers shared
+    between /visits/compare and new /visits/compare-upload (with _trim_memory()).
+  * Added POST /visits/compare-upload and POST /visits/simulate-upload.
+- static/js/components/ProgressionPanel.jsx
+  * Added PhotoDropBox component and Saved Visits vs Upload Photos segmented
+    toggle so patients and clinicians can either select saved visits or drop
+    photos directly inside Progression.
+- static/index.html
+  * Bumped asset cache-buster query strings to ?v=20261215c.
+- tests/test_api.py
+  * Added test_12_progression_direct_photo_upload_compare_and_simulate.
+
+================================================================================
+SECTION 39: Add Live Deployment Link & Latest UX Features to README.md
+================================================================================
+- README.md
+  * Added live Render deployment URL (https://dfu-project-rpno.onrender.com/) at
+    the top of README.md along with Admin Console link and cold-start note.
+  * Synced Patient/Clinician feature bullets with URL history routing and
+    Progression Studio direct photo upload + Clear support.

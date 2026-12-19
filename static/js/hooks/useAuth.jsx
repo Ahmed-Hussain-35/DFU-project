@@ -20,6 +20,7 @@ function useAuth(){
   };
   const logout = () => {
     sessionStorage.clear();
+    if (typeof syncRoute === "function") syncRoute({}, { replace: true });
     setToken(null); setRole(null); setName(null); setIsVerified(false); setUserId(null);
   };
   return {token,role,name,userId,isVerified,login,updateVerified,logout};

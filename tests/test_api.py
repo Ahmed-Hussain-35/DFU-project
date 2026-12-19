@@ -641,6 +641,67 @@ class TestDFUPlatform(unittest.TestCase):
             self.assertIn("Patient Portal", d2p_plain)
             self.assertIn("Clinician Portal", p2d_plain)
 
+    def test_12_progression_direct_photo_upload_compare_and_simulate(self):
+        pat = self._register_patient("uploadprog@example.com", doctor_id=None, name="Upload Prog").json()
+        hdr = {"Authorization": f"Bearer {pat['access_token']}"}
+
+        fake_old = {
+            "coverage_pct": 5.0, "severity_label": "SEVERE",
+            "infection": {"score": 60.0, "level": "MODERATE INFECTION", "color": "#e67e22", "override": None,
+                          "features": {"Size": 60, "Swelling": 25.0, "Redness": 40.0, "Necrosis": 20.0, "Slough": 15.0, "Granulation": 10.0}},
+            "wagner": {"grade": 2, "confidence": 90.0, "title": "Grade 2", "description": "Deep", "color": "#e67e22"},
+            "features": {"Size": 60, "Swelling": 25.0, "Redness": 40.0, "Necrosis": 20.0, "Slough": 15.0, "Granulation": 10.0},
+            "image_quality": {"ok": True, "warnings": []},
+            "images": {"overlay": "data:image/png;base64,AA==", "boundary": "data:image/png;base64,AA==", "mask": "data:image/png;base64,AA==", "tissue": "data:image/png;base64,AA=="},
+        }
+        fake_new = {
+            "coverage_pct": 2.0, "severity_label": "MODERATE",
+            "infection": {"score": 30.0, "level": "MILD INFECTION", "color": "#f1c40f", "override": None,
+                          "features": {"Size": 30, "Swelling": 10.0, "Redness": 20.0, "Necrosis": 5.0, "Slough": 5.0, "Granulation": 35.0}},
+            "wagner": {"grade": 1, "confidence": 94.0, "title": "Grade 1", "description": "Superficial", "color": "#f1c40f"},
+            "features": {"Size": 30, "Swelling": 10.0, "Redness": 20.0, "Necrosis": 5.0, "Slough": 5.0, "Granulation": 35.0},
+            "image_quality": {"ok": True, "warnings": []},
+            "images": {"overlay": "data:image/png;base64,AA==", "boundary": "data:image/png;base64,AA==", "mask": "data:image/png;base64,AA==", "tissue": "data:image/png;base64,AA=="},
+        }
+        with patch("app.routers.visits_router.phase2.analyze", side_effect=[fake_old, fake_new]):
+            cmp_res = self.client.post(
+                "/visits/compare-upload",
+                headers=hdr,
+                files={
+                    "old_file": ("before.png", _make_png_bytes(), "image/png"),
+                    "new_file": ("after.png", _make_png_bytes(), "image/png"),
+                },
+                data={"phase": "phase2"},
+            )
+        self.assertEqual(cmp_res.status_code, 200, cmp_res.text)
+        body = cmp_res.json()
+        self.assertEqual(body["phase"], "phase2")
+        self.assertEqual(body["old_visit"]["label"], "before.png")
+        self.assertEqual(body["new_visit"]["label"], "after.png")
+        self.assertEqual(body["verdict"]["status"], "HEALING WELL")
+        self.assertEqual(body["deltas"]["wagner"]["delta"], -1)
+
+        fake_sim = {
+            "critical": False,
+            "clinical_decision": {"critical": False, "level": "ROUTINE", "color": "#27ae60", "advice": "Monitor weekly."},
+            "wagner": {"grade": 1, "title": "Grade 1", "description": "Superficial", "color": "#f1c40f"},
+            "infection": {"score": 15.0, "level": "NONE / MINIMAL", "color": "#27ae60", "override": None},
+            "coverage_pct": 1.5,
+            "features": {"Redness": 10.0, "Necrosis": 0.0, "Pus": 0.0, "Swelling": 5.0, "Irregularity": 5.0, "Size": 30},
+            "healing_timeline": [{"day": 0, "coverage_pct": 1.5, "change_pct": 0.0, "overlay": "data:image/png;base64,AA=="}],
+            "worsening_timeline": [{"day": 0, "coverage_pct": 1.5, "change_pct": 0.0, "overlay": "data:image/png;base64,AA=="}],
+            "healing_alert": {"level": "GOOD HEALING", "color": "#27ae60", "advice": "Continue care.", "urgency": "None"},
+            "worsening_alert": {"level": "STABLE", "color": "#f39c12", "advice": "Monitor.", "urgency": "Low"},
+        }
+        with patch("app.routers.visits_router.phase1.simulate_progression", return_value=fake_sim):
+            sim_res = self.client.post(
+                "/visits/simulate-upload",
+                headers=hdr,
+                files={"file": ("single.png", _make_png_bytes(), "image/png")},
+            )
+        self.assertEqual(sim_res.status_code, 200, sim_res.text)
+        self.assertEqual(sim_res.json()["coverage_pct"], 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()

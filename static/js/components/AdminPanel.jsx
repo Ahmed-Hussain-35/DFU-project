@@ -13,7 +13,28 @@ function AdminPanel({initialToken=null, initialName=null, initialUserId=null, on
   const [pending, setPending] = useState([]);
   const [verified, setVerified] = useState([]);
   const [team, setTeam] = useState([]);
-  const [activeTab, setActiveTab] = useState("doctors"); // "doctors" | "chat" | "team"
+  const [activeTab, setActiveTab] = useState(() => {
+    const t = getQueryParam("tab");
+    return ["doctors", "chat", "team"].includes(t) ? t : "doctors";
+  });
+  const isAdminQuery = getQueryParam("admin") === "1";
+
+  const goTab = useCallback((nextTab, opts = {}) => {
+    const { replace = false } = opts;
+    setActiveTab(nextTab);
+    syncRoute(isAdminQuery ? { admin: "1", tab: nextTab } : { tab: nextTab }, { replace });
+  }, [isAdminQuery]);
+
+  useEffect(() => {
+    if (!unlocked) return;
+    if (!getQueryParam("tab")) syncRoute(isAdminQuery ? { admin: "1", tab: activeTab } : { tab: activeTab }, { replace: true });
+    const onPop = () => {
+      const t = getQueryParam("tab");
+      setActiveTab(["doctors", "chat", "team"].includes(t) ? t : "doctors");
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [unlocked, isAdminQuery]);
   const [selectedDoctorId, setSelectedDoctorId] = useState(null);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [unreadByDoctor, setUnreadByDoctor] = useState({});
@@ -150,6 +171,7 @@ function AdminPanel({initialToken=null, initialName=null, initialUserId=null, on
     setAdminUserId(null);
     setUnlockedByKey(false);
     setAdminKey("");
+    syncRoute(isAdminQuery ? { admin: "1" } : {}, { replace: true });
     if (onParentLogout) onParentLogout();
   };
 
@@ -253,19 +275,19 @@ function AdminPanel({initialToken=null, initialName=null, initialUserId=null, on
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       <header className="topnav">
         <div className="topnav-inner">
-          <div className="nav-brand" onClick={() => setActiveTab("doctors")}>
+          <div className="nav-brand" onClick={() => goTab("doctors")}>
             <BrandMark />
             <span className="brand-badge">Admin</span>
           </div>
 
           <nav className="nav-links">
-            <button className={`nav-link ${activeTab === "doctors" ? "active" : ""}`} onClick={() => setActiveTab("doctors")}>
+            <button className={`nav-link ${activeTab === "doctors" ? "active" : ""}`} onClick={() => goTab("doctors")}>
               Verifications {pending.length > 0 && <span className="nav-pill-count">{pending.length}</span>}
             </button>
-            <button className={`nav-link ${activeTab === "chat" ? "active" : ""}`} onClick={() => setActiveTab("chat")}>
+            <button className={`nav-link ${activeTab === "chat" ? "active" : ""}`} onClick={() => goTab("chat")}>
               Doctor Chat {unreadTotal > 0 && <span className="nav-pill-count">{unreadTotal}</span>}
             </button>
-            <button className={`nav-link ${activeTab === "team" ? "active" : ""}`} onClick={() => setActiveTab("team")}>
+            <button className={`nav-link ${activeTab === "team" ? "active" : ""}`} onClick={() => goTab("team")}>
               Admin Team ({team.length})
             </button>
           </nav>
@@ -315,7 +337,7 @@ function AdminPanel({initialToken=null, initialName=null, initialUserId=null, on
                     <button className="ghost" onClick={() => viewDocument(d)} disabled={!d.has_license_doc}>
                       {d.has_license_doc ? "View License" : "No License Uploaded"}
                     </button>
-                    <button className="ghost" onClick={() => { setSelectedDoctorId(d.doctor_id); setActiveTab("chat"); }}>Message</button>
+                    <button className="ghost" onClick={() => { setSelectedDoctorId(d.doctor_id); goTab("chat"); }}>Message</button>
                     <button className="primary" onClick={() => approve(d.doctor_id)}>Approve</button>
                   </div>
                 </div>
@@ -341,7 +363,7 @@ function AdminPanel({initialToken=null, initialName=null, initialUserId=null, on
                     <button className="ghost" onClick={() => viewDocument(d)} disabled={!d.has_license_doc}>
                       {d.has_license_doc ? "View License" : "No License Uploaded"}
                     </button>
-                    <button className="ghost" onClick={() => { setSelectedDoctorId(d.doctor_id); setActiveTab("chat"); }}>Message</button>
+                    <button className="ghost" onClick={() => { setSelectedDoctorId(d.doctor_id); goTab("chat"); }}>Message</button>
                     <button className="ghost" style={{ color: "#ff7b7b" }} onClick={() => reject(d.doctor_id)}>Revoke</button>
                   </div>
                 </div>

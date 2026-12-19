@@ -11,22 +11,80 @@ function _readProgStore(){
   catch(_) { return {}; }
 }
 
+function PhotoDropBox({id, label, file, previewUrl, onPick, onClear}){
+  const [over, setOver] = useState(false);
+  return (
+    <div style={{background:'rgba(255,255,255,0.02)', border:'1px solid var(--line)', borderRadius:16, padding:14}}>
+      <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:8}}>
+        <span className="eyebrow" style={{marginBottom:0}}>{label}</span>
+        {file && (
+          <button type="button" className="ghost" style={{padding:'3px 9px', fontSize:11}} onClick={onClear}>Remove</button>
+        )}
+      </div>
+      <div
+        className={`drop ${over ? "dragover" : ""}`}
+        style={{padding: previewUrl ? 10 : '20px 14px', minHeight: 132, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', cursor:'pointer'}}
+        onClick={()=>document.getElementById(id).click()}
+        onDragOver={e=>{e.preventDefault(); setOver(true);}}
+        onDragLeave={()=>setOver(false)}
+        onDrop={e=>{
+          e.preventDefault(); setOver(false);
+          const f = e.dataTransfer?.files?.[0];
+          if(f) onPick(f);
+        }}
+      >
+        {previewUrl ? (
+          <div style={{width:'100%', textAlign:'center'}}>
+            <img src={previewUrl} alt={label} style={{maxWidth:'100%', maxHeight:120, borderRadius:10, objectFit:'cover', marginBottom:6}} />
+            <div className="mono" style={{fontSize:11, color:'var(--ink-dim)', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap'}}>{file?.name}</div>
+          </div>
+        ) : (
+          <>
+            <div style={{fontSize:13, fontWeight:600, color:'var(--ink)'}}>Drop or browse photo</div>
+            <div style={{fontSize:11.5, color:'var(--ink-faint)', marginTop:4}}>JPG, PNG or WEBP · max 15 MB</div>
+          </>
+        )}
+        <input id={id} type="file" accept="image/*" hidden onChange={e=>{ if(e.target.files?.[0]) onPick(e.target.files[0]); e.target.value=""; }} />
+      </div>
+    </div>
+  );
+}
+
 function ProgressionPanel({token, history}){
   const init = React.useMemo(_readProgStore, []);
+  const [sourceMode, setSourceMode] = useState(init.sourceMode || "saved");
   const [oldId, setOldId] = useState(init.oldId || "");
   const [newId, setNewId] = useState(init.newId || "");
   const [oldSearch, setOldSearch] = useState(init.oldSearch || "");
   const [newSearch, setNewSearch] = useState(init.newSearch || "");
   const [phase, setPhase] = useState(init.phase || "phase2");
+  const [oldFile, setOldFile] = useState(null);
+  const [newFile, setNewFile] = useState(null);
+  const [oldPreview, setOldPreview] = useState(null);
+  const [newPreview, setNewPreview] = useState(null);
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     try {
-      sessionStorage.setItem("dfu_prog_state", JSON.stringify({ oldId, newId, oldSearch, newSearch, phase }));
+      sessionStorage.setItem("dfu_prog_state", JSON.stringify({ oldId, newId, oldSearch, newSearch, phase, sourceMode }));
     } catch(_) {}
-  }, [oldId, newId, oldSearch, newSearch, phase]);
+  }, [oldId, newId, oldSearch, newSearch, phase, sourceMode]);
+
+  const pickOldFile = (f) => {
+    if (oldPreview) URL.revokeObjectURL(oldPreview);
+    setOldFile(f);
+    setOldPreview(f ? URL.createObjectURL(f) : null);
+    setError(null);
+  };
+
+  const pickNewFile = (f) => {
+    if (newPreview) URL.revokeObjectURL(newPreview);
+    setNewFile(f);
+    setNewPreview(f ? URL.createObjectURL(f) : null);
+    setError(null);
+  };
 
   const eligibleVisits = history.filter(v => (v.phases_run || "phase1").includes(phase));
   const _normRef = (val) => String(val || "").trim().replace(/^#/, "");
@@ -56,14 +114,36 @@ function ProgressionPanel({token, history}){
   const resolvedOld = _normRef(oldSearch) || oldId;
   const resolvedNew = _normRef(newSearch) || newId;
 
+  const canRun = sourceMode === "upload"
+    ? (phase === "phase2" ? Boolean(oldFile && newFile) : Boolean(oldFile))
+    : (phase === "phase2" ? Boolean(resolvedOld && resolvedNew) : Boolean(resolvedOld));
+
   const performAnalysis = async()=>{
-      if(phase === "phase2" && (!resolvedOld || !resolvedNew)) return;
-      if(phase === "phase1" && !resolvedOld) return;
+      if(!canRun) return;
       setError(null);
       setLoading(true);
       try {
          let res, json;
-         if (phase === "phase1") {
+         if (sourceMode === "upload") {
+             const fd = new FormData();
+             if (phase === "phase1") {
+                 fd.append("file", oldFile);
+                 res = await fetch(API+"/visits/simulate-upload", {
+                     method: "POST",
+                     headers: { Authorization: "Bearer "+token },
+                     body: fd
+                 });
+             } else {
+                 fd.append("old_file", oldFile);
+                 fd.append("new_file", newFile);
+                 fd.append("phase", phase);
+                 res = await fetch(API+"/visits/compare-upload", {
+                     method: "POST",
+                     headers: { Authorization: "Bearer "+token },
+                     body: fd
+                 });
+             }
+         } else if (phase === "phase1") {
              res = await fetch(API+`/visits/${encodeURIComponent(resolvedOld)}/simulate`, {
                  method: "POST",
                  headers: {"Content-Type": "application/json", Authorization: "Bearer "+token}
@@ -82,22 +162,76 @@ function ProgressionPanel({token, history}){
       setLoading(false);
   };
 
+  const hasAnything = Boolean(oldId || newId || oldSearch || newSearch || oldFile || newFile || data || error);
+  const clearComparison = () => {
+    setOldId("");
+    setNewId("");
+    setOldSearch("");
+    setNewSearch("");
+    pickOldFile(null);
+    pickNewFile(null);
+    setData(null);
+    setError(null);
+    try { sessionStorage.removeItem("dfu_prog_state"); } catch(_) {}
+  };
+
   return (
       <div style={{marginBottom:30}}>
          <div className="card" style={{padding:22}}>
              <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:14, flexWrap:'wrap', marginBottom:18, paddingBottom:16, borderBottom:'1px solid var(--line)'}}>
-               <div style={{display:'flex', flexDirection:'column', minWidth:200}}>
-                 <label htmlFor="prog_model_phase" className="eyebrow" style={{marginBottom:6}}>Model Type</label>
-                 <select id="prog_model_phase" name="model_phase" value={phase} onChange={e=>{setPhase(e.target.value); setData(null); setError(null);}} style={{marginBottom:0}}>
-                     <option value="phase2">Comparison Model (Phase 2)</option>
-                     <option value="phase1">Simulation Model (Phase 1)</option>
-                 </select>
+               <div style={{display:'flex', gap:16, alignItems:'flex-end', flexWrap:'wrap'}}>
+                 <div style={{display:'flex', flexDirection:'column', minWidth:200}}>
+                   <label htmlFor="prog_model_phase" className="eyebrow" style={{marginBottom:6}}>Model Type</label>
+                   <select id="prog_model_phase" name="model_phase" value={phase} onChange={e=>{setPhase(e.target.value); setData(null); setError(null);}} style={{marginBottom:0}}>
+                       <option value="phase2">Comparison Model (Phase 2)</option>
+                       <option value="phase1">Simulation Model (Phase 1)</option>
+                   </select>
+                 </div>
+                 <div style={{display:'flex', flexDirection:'column'}}>
+                   <span className="eyebrow" style={{marginBottom:6}}>Input Source</span>
+                   <div className="seg-toggle">
+                     <button type="button" className="seg-btn" aria-selected={sourceMode==="saved"} onClick={()=>{setSourceMode("saved"); setData(null); setError(null);}}>Saved Visits</button>
+                     <button type="button" className="seg-btn" aria-selected={sourceMode==="upload"} onClick={()=>{setSourceMode("upload"); setData(null); setError(null);}}>Upload Photos</button>
+                   </div>
+                 </div>
                </div>
-               <button className="primary" onClick={performAnalysis} disabled={loading || (phase==="phase2" ? (!resolvedOld || !resolvedNew) : !resolvedOld)}>
-                   {loading ? 'Processing...' : (phase === 'phase1' ? 'Run 30-Day Simulation' : 'Compare Visits')}
-               </button>
+               <div style={{display:'flex', gap:10, alignItems:'center', flexWrap:'wrap'}}>
+                 <button type="button" className="ghost" onClick={clearComparison} disabled={loading || !hasAnything}>
+                   Clear
+                 </button>
+                 <button className="primary" onClick={performAnalysis} disabled={loading || !canRun}>
+                     {loading ? 'Processing...' : (phase === 'phase1' ? 'Run 30-Day Simulation' : (sourceMode === 'upload' ? 'Compare Uploaded Photos' : 'Compare Visits'))}
+                 </button>
+               </div>
              </div>
 
+             {sourceMode === "upload" ? (
+               <div style={{display:'grid', gridTemplateColumns: phase==="phase2" ? '1fr auto 1fr' : '1fr', gap:16, alignItems:'center'}}>
+                 <PhotoDropBox
+                   id="prog_upload_old"
+                   label={phase === "phase1" ? "Target Wound Photo" : "OLD Wound Photo"}
+                   file={oldFile}
+                   previewUrl={oldPreview}
+                   onPick={pickOldFile}
+                   onClear={()=>pickOldFile(null)}
+                 />
+                 {phase === "phase2" && (
+                   <div style={{textAlign:'center', fontWeight:700, fontSize:12, letterSpacing:'0.12em', color:'var(--ink-dim)', padding:'6px 10px', borderRadius:99, background:'rgba(255,255,255,0.05)', border:'1px solid var(--line)'}}>
+                     VS
+                   </div>
+                 )}
+                 {phase === "phase2" && (
+                   <PhotoDropBox
+                     id="prog_upload_new"
+                     label="NEW Wound Photo"
+                     file={newFile}
+                     previewUrl={newPreview}
+                     onPick={pickNewFile}
+                     onClear={()=>pickNewFile(null)}
+                   />
+                 )}
+               </div>
+             ) : (
              <div style={{display:'grid', gridTemplateColumns: phase==="phase2" ? '1fr auto 1fr' : '1fr', gap:16, alignItems:'center'}}>
                <div style={{background:'rgba(255,255,255,0.02)', border:'1px solid var(--line)', borderRadius:16, padding:14}}>
                  <label htmlFor="prog_old_visit" className="eyebrow">{phase === "phase1" ? "Target Simulation Visit" : "OLD Visit"}</label>
@@ -141,6 +275,7 @@ function ProgressionPanel({token, history}){
                  </div>
                )}
              </div>
+             )}
              {error && <div className="err" style={{marginTop:14, marginBottom:0}}>{error}</div>}
          </div>
 
@@ -305,13 +440,13 @@ function ProgressionPanel({token, history}){
                  
                  <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:20, marginBottom:20}}>
                     <div className="card" style={{background:'var(--panel2)', padding:10, textAlign:'center'}}>
-                        <div className="eyebrow" style={{marginBottom:10}}>Old Visit (#{data.old_visit.public_id || data.old_visit.id}) · {_fmtProgDateTime(data.old_visit.date)}</div>
+                        <div className="eyebrow" style={{marginBottom:10}}>{data.old_visit.label ? `Old Photo (${data.old_visit.label})` : `Old Visit (#${data.old_visit.public_id || data.old_visit.id}) · ${_fmtProgDateTime(data.old_visit.date)}`}</div>
                         {data.old_visit.data.images?.overlay && (
                             <img src={data.old_visit.data.images.overlay} alt="Old Visit" style={{width:'100%', borderRadius:8, objectFit:'cover', maxHeight:'250px'}} />
                         )}
                     </div>
                     <div className="card" style={{background:'var(--panel2)', padding:10, textAlign:'center'}}>
-                        <div className="eyebrow" style={{marginBottom:10}}>New Visit (#{data.new_visit.public_id || data.new_visit.id}) · {_fmtProgDateTime(data.new_visit.date)}</div>
+                        <div className="eyebrow" style={{marginBottom:10}}>{data.new_visit.label ? `New Photo (${data.new_visit.label})` : `New Visit (#${data.new_visit.public_id || data.new_visit.id}) · ${_fmtProgDateTime(data.new_visit.date)}`}</div>
                         {data.new_visit.data.images?.overlay && (
                             <img src={data.new_visit.data.images.overlay} alt="New Visit" style={{width:'100%', borderRadius:8, objectFit:'cover', maxHeight:'250px'}} />
                         )}
@@ -324,13 +459,13 @@ function ProgressionPanel({token, history}){
                  </div>
                  <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:20, marginBottom:20}}>
                     <div className="rd-section" style={{background:'var(--panel2)', borderRadius:8}}>
-                       <div className="eyebrow">OLD VISIT (#{data.old_visit.public_id || data.old_visit.id}) · {_fmtProgDateTime(data.old_visit.date)}</div>
+                       <div className="eyebrow">{data.old_visit.label ? `OLD PHOTO (${data.old_visit.label})` : `OLD VISIT (#${data.old_visit.public_id || data.old_visit.id}) · ${_fmtProgDateTime(data.old_visit.date)}`}</div>
                        <div style={{fontSize:14, margin:'4px 0'}}>Coverage: <b>{data.old_visit.data.coverage_pct.toFixed(2)}%</b></div>
                        <div style={{fontSize:14, margin:'4px 0'}}>Infection: <b style={{color:data.old_visit.data.infection.color}}>{data.old_visit.data.infection.score.toFixed(1)}</b></div>
                        {data.deltas.wagner && <div style={{fontSize:14, margin:'4px 0'}}>Wagner: <b>G{data.deltas.wagner.old}</b></div>}
                     </div>
                     <div className="rd-section" style={{background:'var(--panel2)', borderRadius:8}}>
-                       <div className="eyebrow">NEW VISIT (#{data.new_visit.public_id || data.new_visit.id}) · {_fmtProgDateTime(data.new_visit.date)}</div>
+                       <div className="eyebrow">{data.new_visit.label ? `NEW PHOTO (${data.new_visit.label})` : `NEW VISIT (#${data.new_visit.public_id || data.new_visit.id}) · ${_fmtProgDateTime(data.new_visit.date)}`}</div>
                        <div style={{fontSize:14, margin:'4px 0'}}>Coverage: <b>{data.new_visit.data.coverage_pct.toFixed(2)}%</b> <span style={{color:data.deltas.coverage_pct.delta > 0 ? '#e74c3c' : '#27ae60'}}>({data.deltas.coverage_pct.delta>0?'+':''}{data.deltas.coverage_pct.delta.toFixed(2)}%)</span></div>
                        <div style={{fontSize:14, margin:'4px 0'}}>Infection: <b style={{color:data.new_visit.data.infection.color}}>{data.new_visit.data.infection.score.toFixed(1)}</b> <span style={{color:data.deltas.infection_score.delta > 0 ? '#e74c3c' : '#27ae60'}}>({data.deltas.infection_score.delta>0?'+':''}{data.deltas.infection_score.delta.toFixed(1)})</span></div>
                        {data.deltas.wagner && <div style={{fontSize:14, margin:'4px 0'}}>Wagner: <b>G{data.deltas.wagner.new}</b> <span style={{color:data.deltas.wagner.delta > 0 ? '#e74c3c' : '#27ae60'}}>({data.deltas.wagner.delta>0?'+':''}{data.deltas.wagner.delta})</span></div>}

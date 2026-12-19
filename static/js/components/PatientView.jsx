@@ -9,7 +9,10 @@ function PatientView({token,name,userId,updateVerified,logout}){
   const [error,setError] = useState(null);
   const [view,setView] = useState("original");
   const [historyLoading,setHistoryLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState("scan");
+  const [activeTab, setActiveTab] = useState(() => {
+    const t = getQueryParam("tab");
+    return ["scan", "history", "progression", "messages", "doctor"].includes(t) ? t : "scan";
+  });
   const [loadingVisitId, setLoadingVisitId] = useState(null);
   const [myUserId, setMyUserId] = useState(userId);
   const [pastOrigUrl, setPastOrigUrl] = useState(null);
@@ -138,7 +141,8 @@ function PatientView({token,name,userId,updateVerified,logout}){
   const [pastView,setPastView] = useState("original");
   const [pastError,setPastError] = useState(null);
 
-  const openPast = useCallback(async(idOrToken)=>{
+  const openPast = useCallback(async(idOrToken, opts = {})=>{
+    const { fromPop = false } = opts;
     setPastError(null); setPastVisit(null); setPastView("original");
     setLoadingVisitId(String(idOrToken));
     try{
@@ -150,7 +154,7 @@ function PatientView({token,name,userId,updateVerified,logout}){
       else if(data.phase1){ setSelectedModel("phase1"); setPastView("p1_overlay"); }
       setActiveTab("scan");
       const tokenStr = data.public_id || String(data.visit_id);
-      window.history.replaceState(null, "", `?visit=${encodeURIComponent(tokenStr)}`);
+      syncRoute({ tab: "scan", visit: tokenStr }, { replace: fromPop });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }catch(e){
       setPastError(e.message);
@@ -159,11 +163,40 @@ function PatientView({token,name,userId,updateVerified,logout}){
     }
   }, [token]);
 
+  const goTab = useCallback((nextTab, opts = {}) => {
+    const { replace = false, visit } = opts;
+    setActiveTab(nextTab);
+    if (nextTab === "scan") {
+      const vToken = visit !== undefined ? visit : (pastVisit ? (pastVisit.public_id || String(pastVisit.visit_id)) : "");
+      syncRoute(vToken ? { tab: "scan", visit: vToken } : { tab: "scan" }, { replace });
+    } else {
+      syncRoute({ tab: nextTab }, { replace });
+    }
+  }, [pastVisit]);
+
   useEffect(() => {
-    const qVisit = new URLSearchParams(window.location.search).get("visit");
-    if (qVisit) { openPast(qVisit); return; }
+    const qVisit = getQueryParam("visit");
+    const qTab = getQueryParam("tab");
+    if (qVisit) { openPast(qVisit, { fromPop: true }); return; }
     const hash = window.location.hash;
-    if (hash.startsWith('#visit-')) openPast(hash.replace('#visit-', ''));
+    if (hash.startsWith('#visit-')) { openPast(hash.replace('#visit-', ''), { fromPop: true }); return; }
+    if (!qTab) syncRoute({ tab: activeTab }, { replace: true });
+  }, [openPast]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const qTab = getQueryParam("tab");
+      const qVisit = getQueryParam("visit");
+      const validTab = ["scan", "history", "progression", "messages", "doctor"].includes(qTab) ? qTab : "scan";
+      if (qVisit) {
+        openPast(qVisit, { fromPop: true });
+      } else {
+        setPastVisit(null);
+        setActiveTab(validTab);
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
   }, [openPast]);
 
   useEffect(()=>{
@@ -216,27 +249,27 @@ function PatientView({token,name,userId,updateVerified,logout}){
     <div style={{minHeight:"100vh",display:"flex",flexDirection:"column"}}>
       <header className="topnav">
         <div className="topnav-inner">
-          <div className="nav-brand" onClick={()=>setActiveTab("scan")}>
+          <div className="nav-brand" onClick={()=>{setPastVisit(null); goTab("scan", { visit: "" });}}>
             <BrandMark />
             <span className="brand-badge">Patient</span>
           </div>
 
           <nav className="nav-links">
-            <button className={`nav-link ${activeTab==="scan"?"active":""}`} onClick={()=>setActiveTab("scan")}>Scan</button>
-            <button className={`nav-link ${activeTab==="history"?"active":""}`} onClick={()=>setActiveTab("history")}>
+            <button className={`nav-link ${activeTab==="scan"?"active":""}`} onClick={()=>goTab("scan")}>Scan</button>
+            <button className={`nav-link ${activeTab==="history"?"active":""}`} onClick={()=>goTab("history")}>
               History {history.length > 0 && <span className="nav-pill-count">{history.length}</span>}
             </button>
-            <button className={`nav-link ${activeTab==="progression"?"active":""}`} onClick={()=>setActiveTab("progression")}>Progression</button>
-            <button className={`nav-link ${activeTab==="messages"?"active":""}`} onClick={()=>setActiveTab("messages")}>
+            <button className={`nav-link ${activeTab==="progression"?"active":""}`} onClick={()=>goTab("progression")}>Progression</button>
+            <button className={`nav-link ${activeTab==="messages"?"active":""}`} onClick={()=>goTab("messages")}>
               Messages {unreadMsgs > 0 && <span className="nav-pill-count">{unreadMsgs}</span>}
             </button>
-            <button className={`nav-link ${activeTab==="doctor"?"active":""}`} onClick={()=>setActiveTab("doctor")}>Care Team</button>
+            <button className={`nav-link ${activeTab==="doctor"?"active":""}`} onClick={()=>goTab("doctor")}>Care Team</button>
           </nav>
 
           <AccountMenu
             name={name}
             subtitle={doctorInfo?.assigned ? `Assigned: Dr. ${doctorInfo.full_name}` : "No doctor selected"}
-            onCareTeam={()=>setActiveTab("doctor")}
+            onCareTeam={()=>goTab("doctor")}
             careTeamLabel="Care Team & Doctor"
             onLogout={logout}
           />
@@ -250,7 +283,7 @@ function PatientView({token,name,userId,updateVerified,logout}){
               <div style={{fontWeight:600,fontSize:14.5}}>Choose your clinician</div>
               <div style={{fontSize:13,color:"var(--ink-dim)",marginTop:2}}>Select a verified doctor so they can review your wound scans and message you directly.</div>
             </div>
-            <button className="primary" onClick={()=>setActiveTab("doctor")}>Select Doctor</button>
+            <button className="primary" onClick={()=>goTab("doctor")}>Select Doctor</button>
           </div>
         )}
 
@@ -265,7 +298,7 @@ function PatientView({token,name,userId,updateVerified,logout}){
                 <p>{currentResult ? `Captured ${new Date(currentResult.created_at).toLocaleString()} · Review status: ${currentResult.review_status}` : "Upload a photograph to run dual-engine ulcer segmentation and clinical grading."}</p>
               </div>
               {currentResult && (
-                <button className="ghost" onClick={()=>{setPastVisit(null); setResult(null); setPendingFile(null); setPreview(null); window.history.replaceState(null, "", window.location.pathname);}}>
+                <button className="ghost" onClick={()=>{setPastVisit(null); setResult(null); setPendingFile(null); setPreview(null); goTab("scan", { visit: "" });}}>
                   + New Scan
                 </button>
               )}

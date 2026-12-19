@@ -1,5 +1,8 @@
 # DFU Analyser
 
+**Live Deployment:** [https://dfu-project-rpno.onrender.com/](https://dfu-project-rpno.onrender.com/) (Admin Console: [https://dfu-project-rpno.onrender.com/?admin=1](https://dfu-project-rpno.onrender.com/?admin=1))
+*(Hosted on Render; initial cold-start requests after inactivity may take ~30–60 seconds to wake up.)*
+
 DFU Analyser is a web-based diabetic foot ulcer (DFU) monitoring and clinician review platform. Patients upload wound photographs to get automated segmentation, tissue breakdown, and severity estimates, while verified clinicians review scans, confirm masks, track wound progression across visits, and communicate with patients in real time.
 
 This started as a standalone segmentation script and was built out into a three-role clinical workflow (Patient, Clinician, and Admin) using FastAPI, SQLAlchemy, WebSockets, and a modular React frontend.
@@ -16,11 +19,11 @@ This started as a standalone segmentation script and was built out into a three-
 ### Patient Portal
 - Account registration and sign-in via email/password or Google OAuth (`GOOGLE_CLIENT_ID`).
 - Pick a verified clinician during signup or switch/assign later; switching doctors keeps previous consultations and notes archived read-only for the prior clinician.
-- Dynamic toggle between ML Pipeline and Heuristic results, full visit history with short public case IDs, and live chat with unread counts and clinician online/offline presence.
+- Dynamic toggle between ML Pipeline and Heuristic results, full visit history with short public case IDs, browser Back/Forward URL navigation (`?tab=`, `?visit=`), and live chat with unread counts and clinician online/offline presence.
 
 ### Clinician (Doctor) Portal
 - Clinicians register with medical license details and a certificate upload (JPG, PNG, WEBP, or PDF), or upload/update their certificate later from the pending-approval banner.
-- Queue stacked by recent patient activity, searchable patient directory with a sorted visit-history modal, scan review with mask confirmation (`Approved / Confirmed` or `Flagged`), and a two-visit Clinical Progression comparator (by dropdown or pasted visit ID).
+- Queue stacked by recent patient activity, searchable patient directory with a sorted visit-history modal, scan review with mask confirmation (`Approved / Confirmed` or `Flagged`), and a Clinical Progression studio supporting both saved-visit comparison (dropdown or pasted visit ID) and direct side-by-side photo upload comparison/simulation (with a **Clear** reset button).
 - Real-time chat with assigned patients, plus private admin verification threads that appear only when an administrator messages that clinician.
 
 ### Admin Console (`/?admin=1`)

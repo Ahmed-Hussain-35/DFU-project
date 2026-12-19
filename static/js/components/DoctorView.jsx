@@ -13,7 +13,11 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
   const [assignedPatients, setAssignedPatients] = useState([]);
   const [unassignedPatients, setUnassignedPatients] = useState([]);
   const [adminContacts, setAdminContacts] = useState([]);
-  const [activeTab, setActiveTab] = useState("review");
+  const [activeTab, setActiveTab] = useState(() => {
+    const t = getQueryParam("tab");
+    if (t === "queue") return "review";
+    return ["review", "patients", "progression", "messages"].includes(t) ? t : "review";
+  });
   const [selectedPatientId, setSelectedPatientId] = useState(null);
   const [chatTarget, setChatTarget] = useState(null); // { type: "patient"|"admin", id: ... }
   const [loadingVisitId, setLoadingVisitId] = useState(null);
@@ -203,7 +207,8 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
     return ()=>{ if(objUrl) URL.revokeObjectURL(objUrl); };
   },[pastVisit?.visit_id, token]);
 
-  const openPast = useCallback(async(idOrToken)=>{
+  const openPast = useCallback(async(idOrToken, opts = {})=>{
+    const { fromPop = false } = opts;
     if(!idOrToken) return;
     if(reviewTimerRef.current) clearTimeout(reviewTimerRef.current);
     setReviewBtnState("idle");
@@ -222,7 +227,7 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
       else if(data.phase1){ setSelectedModel("phase1"); setPastView("p1_overlay"); }
       setActiveTab("review");
       const tokenStr = data.public_id || String(data.visit_id);
-      window.history.replaceState(null, "", `?visit=${encodeURIComponent(tokenStr)}`);
+      syncRoute({ tab: "queue", visit: tokenStr }, { replace: fromPop });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }catch(e){
       setPastError(e.message);
@@ -231,19 +236,52 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
     }
   }, [token]);
 
-  useEffect(() => {
-    const qVisit = new URLSearchParams(window.location.search).get("visit");
-    if (qVisit) { openPast(qVisit); return; }
-    const hash = window.location.hash;
-    if (hash.startsWith('#visit-')) openPast(hash.replace('#visit-', ''));
-  }, [openPast]);
+  const goTab = useCallback((nextTab, opts = {}) => {
+    const { replace = false, visit } = opts;
+    setActiveTab(nextTab);
+    if (nextTab === "review") {
+      const vToken = visit !== undefined ? visit : (pastVisit ? (pastVisit.public_id || String(pastVisit.visit_id)) : "");
+      syncRoute(vToken ? { tab: "queue", visit: vToken } : { tab: "queue" }, { replace });
+    } else {
+      syncRoute({ tab: nextTab }, { replace });
+    }
+  }, [pastVisit]);
 
-  const closePast = () => {
+  const closePast = useCallback((opts = {}) => {
+    const { fromPop = false } = opts;
     setPastVisit(null);
     setLookupId("");
     setMsg(null);
-    window.history.replaceState(null, "", window.location.pathname);
-  };
+    setActiveTab("review");
+    syncRoute({ tab: "queue" }, { replace: fromPop });
+  }, []);
+
+  useEffect(() => {
+    const qVisit = getQueryParam("visit");
+    const qTab = getQueryParam("tab");
+    if (qVisit) { openPast(qVisit, { fromPop: true }); return; }
+    const hash = window.location.hash;
+    if (hash.startsWith('#visit-')) { openPast(hash.replace('#visit-', ''), { fromPop: true }); return; }
+    if (!qTab) syncRoute({ tab: activeTab === "review" ? "queue" : activeTab }, { replace: true });
+  }, [openPast]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const qTab = getQueryParam("tab");
+      const qVisit = getQueryParam("visit");
+      const mappedTab = qTab === "queue" ? "review" : (["patients", "progression", "messages"].includes(qTab) ? qTab : "review");
+      if (qVisit) {
+        openPast(qVisit, { fromPop: true });
+      } else {
+        setPastVisit(null);
+        setLookupId("");
+        setMsg(null);
+        setActiveTab(mappedTab);
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [openPast]);
 
   const submitReview = async()=>{
     if(!pastVisit || reviewBtnState === "saving") return;
@@ -324,22 +362,22 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
     <div style={{minHeight:"100vh",display:"flex",flexDirection:"column"}}>
       <header className="topnav">
         <div className="topnav-inner">
-          <div className="nav-brand" onClick={()=>{setActiveTab("review"); closePast();}}>
+          <div className="nav-brand" onClick={()=>closePast()}>
             <BrandMark />
             <span className="brand-badge">Clinician</span>
           </div>
 
           <nav className="nav-links">
-            <button className={`nav-link ${activeTab==="review"?"active":""}`} onClick={()=>setActiveTab("review")}>
+            <button className={`nav-link ${activeTab==="review"?"active":""}`} onClick={()=> (activeTab==="review" && pastVisit) ? closePast() : goTab("review")}>
               Queue {pendingCount > 0 && <span className="nav-pill-count">{pendingCount}</span>}
             </button>
-            <button className={`nav-link ${activeTab==="patients"?"active":""}`} onClick={()=>setActiveTab("patients")}>
+            <button className={`nav-link ${activeTab==="patients"?"active":""}`} onClick={()=>goTab("patients")}>
               Patients
             </button>
-            <button className={`nav-link ${activeTab==="progression"?"active":""}`} onClick={()=>setActiveTab("progression")}>
+            <button className={`nav-link ${activeTab==="progression"?"active":""}`} onClick={()=>goTab("progression")}>
               Progression
             </button>
-            <button className={`nav-link ${activeTab==="messages"?"active":""}`} onClick={()=>setActiveTab("messages")}>
+            <button className={`nav-link ${activeTab==="messages"?"active":""}`} onClick={()=>goTab("messages")}>
               Messages {unreadTotal > 0 && <span className="nav-pill-count">{unreadTotal}</span>}
             </button>
           </nav>
@@ -383,8 +421,8 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
                     <p>Uploaded {new Date(pastVisit.created_at).toLocaleString()} · Status: {pastVisit.review_status}</p>
                   </div>
                   <div style={{display:"flex",gap:10}}>
-                    <button className="ghost" onClick={()=>setActiveTab("messages")}>Message Patient</button>
-                    <button className="ghost" onClick={closePast}>← Back to Queue</button>
+                    <button className="ghost" onClick={()=>{if(pastVisit.patient_id){setSelectedPatientId(pastVisit.patient_id); setChatTarget({type:"patient", id:pastVisit.patient_id});} goTab("messages");}}>Message Patient</button>
+                    <button className="ghost" onClick={()=>closePast()}>← Back to Queue</button>
                   </div>
                 </div>
 
@@ -564,7 +602,7 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
                   <span style={{color:"var(--ink-dim)",fontSize:12.5}} className="mono">{fmtDateTime(p.latest_visit_at || p.assigned_at)}</span>
                   <span style={{color:"var(--ink-dim)",fontSize:13}}>{p.email}</span>
                   <span className="mono" style={{fontSize:12.5}}>{p.visit_count} {p.visit_count===1?"scan":"scans"}</span>
-                  <button className="ghost" onClick={()=>{setSelectedPatientId(p.patient_id); setActiveTab("messages");}}>
+                  <button className="ghost" onClick={()=>{setSelectedPatientId(p.patient_id); setChatTarget({type:"patient", id:p.patient_id}); goTab("messages");}}>
                     {p.is_active_assignment === false ? "View Chat" : "Message"}
                   </button>
                 </div>
@@ -697,7 +735,7 @@ function DoctorView({token,name,userId,isVerified,updateVerified,logout}){
                   </div>
                 </div>
                 <div style={{display:"flex",gap:8}}>
-                  <button type="button" className="ghost" onClick={()=>{setSelectedPatientId(modalPatient.patient_id); setModalPatient(null); setActiveTab("messages");}}>
+                  <button type="button" className="ghost" onClick={()=>{setSelectedPatientId(modalPatient.patient_id); setChatTarget({type:"patient", id:modalPatient.patient_id}); setModalPatient(null); goTab("messages");}}>
                     {modalPatient.is_active_assignment === false ? "View Chat" : "Message"}
                   </button>
                   <button type="button" className="ghost" onClick={()=>setModalPatient(null)}>✕</button>

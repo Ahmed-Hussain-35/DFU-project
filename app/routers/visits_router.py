@@ -948,6 +948,73 @@ def simulate_progression(
         raise HTTPException(500, f"Simulation failed: {e}")
 
 
+async def _read_uploaded_rgb(upload: UploadFile) -> np.ndarray:
+    raw = await upload.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(400, "Image file too large (max 15 MB)")
+    try:
+        return _load_image(raw)
+    except Exception:
+        raise HTTPException(400, "Could not read image")
+
+
+def _build_compare_response(phase: str, old_meta: dict, old_data: dict, new_meta: dict, new_data: dict) -> dict:
+    if phase == "phase2":
+        result = phase2.compare_visits(old_data, new_data)
+        return {
+            "phase": "phase2",
+            "old_visit": {**old_meta, "data": old_data},
+            "new_visit": {**new_meta, "data": new_data},
+            "deltas": result["deltas"],
+            "verdict": result["verdict"],
+        }
+
+    deltas = {
+        "coverage_pct": {
+            "old": old_data["coverage_pct"],
+            "new": new_data["coverage_pct"],
+            "delta": round(new_data["coverage_pct"] - old_data["coverage_pct"], 3),
+        },
+        "infection_score": {
+            "old": old_data["infection"]["score"],
+            "new": new_data["infection"]["score"],
+            "delta": round(new_data["infection"]["score"] - old_data["infection"]["score"], 2),
+        },
+        "features": {},
+    }
+    for k in set(old_data["features"]) | set(new_data["features"]):
+        ov = float(old_data["features"].get(k, 0) or 0)
+        nv = float(new_data["features"].get(k, 0) or 0)
+        deltas["features"][k] = {"old": ov, "new": nv, "delta": round(nv - ov, 2)}
+
+    status = "DETERIORATING" if deltas["infection_score"]["delta"] > 15 else "STABLE"
+    return {
+        "phase": "phase1",
+        "old_visit": {**old_meta, "data": old_data},
+        "new_visit": {**new_meta, "data": new_data},
+        "deltas": deltas,
+        "verdict": {
+            "status": status,
+            "color": "#c0392b" if status == "DETERIORATING" else "#3498db",
+            "action": "Urgent review needed." if status == "DETERIORATING" else "Continue current care.",
+            "detail": "Phase 1 rule-based comparison.",
+        },
+    }
+
+
+@router.post("/simulate-upload")
+async def simulate_upload(file: UploadFile = File(...), user: User = Depends(get_current_user)):
+    """Run Phase 1 30-day healing/worsening simulation directly on an uploaded image without saving a visit."""
+    image = await _read_uploaded_rgb(file)
+    try:
+        res = await run_in_threadpool(phase1.simulate_progression, image)
+        del image
+        _trim_memory()
+        return res
+    except Exception as e:
+        raise HTTPException(500, f"Simulation failed: {e}")
+
+
 # =====================================================================
 # TWO-VISIT COMPARISON
 # =====================================================================
@@ -982,81 +1049,46 @@ def compare_visits(
             400, f"Missing {body.phase} data in one of the visits"
         )
 
-    if body.phase == "phase2":
-        result = phase2.compare_visits(old_d["phase2"], new_d["phase2"])
-        return {
-            "phase": "phase2",
-            "old_visit": {
-                "id": old.id,
-                "public_id": old.public_id,
-                "date": _iso_utc(old.created_at),
-                "data": old_d["phase2"],
-            },
-            "new_visit": {
-                "id": new.id,
-                "public_id": new.public_id,
-                "date": _iso_utc(new.created_at),
-                "data": new_d["phase2"],
-            },
-            "deltas": result["deltas"],
-            "verdict": result["verdict"],
-        }
+    return _build_compare_response(
+        body.phase,
+        {"id": old.id, "public_id": old.public_id, "date": _iso_utc(old.created_at)},
+        old_d[body.phase],
+        {"id": new.id, "public_id": new.public_id, "date": _iso_utc(new.created_at)},
+        new_d[body.phase],
+    )
 
-    op = old_d["phase1"]
-    np_res = new_d["phase1"]
-    deltas = {
-        "coverage_pct": {
-            "old": op["coverage_pct"],
-            "new": np_res["coverage_pct"],
-            "delta": round(np_res["coverage_pct"] - op["coverage_pct"], 3),
-        },
-        "infection_score": {
-            "old": op["infection"]["score"],
-            "new": np_res["infection"]["score"],
-            "delta": round(
-                np_res["infection"]["score"] - op["infection"]["score"], 2
-            ),
-        },
-        "features": {},
-    }
 
-    for k in set(op["features"]) | set(np_res["features"]):
-        ov = float(op["features"].get(k, 0) or 0)
-        nv = float(np_res["features"].get(k, 0) or 0)
-        deltas["features"][k] = {
-            "old": ov,
-            "new": nv,
-            "delta": round(nv - ov, 2),
-        }
+@router.post("/compare-upload")
+async def compare_uploaded_photos(
+    old_file: UploadFile = File(...),
+    new_file: UploadFile = File(...),
+    phase: str = Form("phase2"),
+    user: User = Depends(get_current_user),
+):
+    """Compare two directly uploaded wound photos side-by-side without requiring prior saved visits."""
+    if phase not in ("phase1", "phase2"):
+        raise HTTPException(400, "phase must be 'phase1' or 'phase2'")
+    old_img = await _read_uploaded_rgb(old_file)
+    new_img = await _read_uploaded_rgb(new_file)
+    runner = phase2.analyze if phase == "phase2" else phase1.analyze
+    try:
+        old_res = await run_in_threadpool(runner, old_img)
+        new_res = await run_in_threadpool(runner, new_img)
+        del old_img, new_img
+        _trim_memory()
+    except Exception as e:
+        raise HTTPException(500, f"Comparison analysis failed: {e}")
 
-    status = "DETERIORATING" if deltas["infection_score"]["delta"] > 15 else "STABLE"
-
-    return {
-        "phase": "phase1",
-        "old_visit": {
-            "id": old.id,
-            "public_id": old.public_id,
-            "date": _iso_utc(old.created_at),
-            "data": op,
-        },
-        "new_visit": {
-            "id": new.id,
-            "public_id": new.public_id,
-            "date": _iso_utc(new.created_at),
-            "data": np_res,
-        },
-        "deltas": deltas,
-        "verdict": {
-            "status": status,
-            "color": "#c0392b" if status == "DETERIORATING" else "#3498db",
-            "action": (
-                "Urgent review needed."
-                if status == "DETERIORATING"
-                else "Continue current care."
-            ),
-            "detail": "Phase 1 rule-based comparison.",
-        },
-    }
+    now_iso = _iso_utc(datetime.utcnow())
+    old_name = (old_file.filename or "Older photo").strip()
+    new_name = (new_file.filename or "Newer photo").strip()
+    return _build_compare_response(
+        phase,
+        {"id": "upload-old", "public_id": None, "label": old_name, "date": now_iso},
+        old_res,
+        {"id": "upload-new", "public_id": None, "label": new_name, "date": now_iso},
+        new_res,
+    )
 
 
 # """
